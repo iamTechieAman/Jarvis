@@ -1340,7 +1340,14 @@ class JarvisLive:
             return
         try:
             from core.permissions import set_current_speaker, UserRole
-            set_current_speaker(UserRole.OWNER)
+            from core.owner_session import get_owner_session
+            owner_sess = get_owner_session()
+            if owner_sess.is_owner_session_active():
+                owner_sess.touch()
+                set_current_speaker(UserRole.OWNER)
+            else:
+                owner_sess.authenticate_owner("local_desktop", confidence=1.0)
+                set_current_speaker(UserRole.OWNER)
         except Exception:
             pass
 
@@ -2926,6 +2933,17 @@ class JarvisLive:
                 )
                 if not text:
                     continue
+                try:
+                    from core.permissions import set_current_speaker, UserRole
+                    from core.owner_session import get_owner_session
+                    owner_sess = get_owner_session()
+                    if owner_sess.is_owner_session_active():
+                        owner_sess.touch()
+                        set_current_speaker(UserRole.OWNER)
+                    else:
+                        set_current_speaker(UserRole.AUTHORIZED_PERSON)
+                except Exception:
+                    pass
                 if self._wake_enabled and not self._awake:
                     self.wake(reason="remote command")
                 # Wait up to 10s for session to become ready after a wake/command

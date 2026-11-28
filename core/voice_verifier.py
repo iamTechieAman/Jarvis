@@ -166,7 +166,7 @@ def verify_speaker(audio_data: np.ndarray, sample_rate: int = 16000) -> Tuple[bo
     Returns: (is_match, similarity_score, speaker_name)
     """
     if not is_enrolled() or not is_voice_match_enabled():
-        return True, 1.0, OWNER_DEFAULT_NAME
+        return False, 0.0, "Voice Match Not Enrolled / Disabled"
 
     try:
         from core import identity_engine
@@ -183,8 +183,8 @@ def verify_speaker(audio_data: np.ndarray, sample_rate: int = 16000) -> Tuple[bo
         profile = json.loads(VOICEPRINT_FILE.read_text(encoding="utf-8"))
         owner_name = profile.get("owner", OWNER_DEFAULT_NAME)
         ref_vec = np.array(profile.get("vector", []), dtype=np.float32)
-        if not np.all(np.isfinite(ref_vec)):
-            return True, 1.0, OWNER_DEFAULT_NAME
+        if len(ref_vec) == 0 or not np.all(np.isfinite(ref_vec)):
+            return False, 0.0, "Corrupted Biometric Profile"
 
         cur_vec = _extract_acoustic_features(audio_data, sample_rate)
         similarity = float(np.dot(ref_vec[:len(cur_vec)], cur_vec[:len(ref_vec)]))
@@ -193,4 +193,4 @@ def verify_speaker(audio_data: np.ndarray, sample_rate: int = 16000) -> Tuple[bo
         return is_match, round(similarity, 3), speaker
     except Exception as e:
         print(f"[VoiceVerifier] Verification error: {e}")
-        return True, 1.0, OWNER_DEFAULT_NAME
+        return False, 0.0, f"Biometric Error: {e}"

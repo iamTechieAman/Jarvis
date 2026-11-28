@@ -176,7 +176,8 @@ class ActionRegistry:
                 self._logger(f"[SECURITY] Action '{name}' blocked: {reason}")
                 return f"Sorry, this operation requires owner authorization: {reason}"
         except Exception as perm_err:
-            self._logger(f"Permission verification error for '{name}': {perm_err}")
+            self._logger(f"[SECURITY] Permission verification error for '{name}': {perm_err}")
+            return f"Sorry, this operation was denied because permission verification failed: {perm_err}"
 
         try:
             return _call_handler(rec.handler, parameters, ctx_map) or "Done."

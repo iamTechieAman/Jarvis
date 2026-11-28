@@ -20,6 +20,7 @@ memory/long_term.json
 memory/*.json
 memory/*.jsonl
 memory/*.db
+memory/.*
 _backup/
 
 # ── Python build noise ────────────────────────────────────────────────────────

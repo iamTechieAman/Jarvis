@@ -26,6 +26,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 import numpy as np
 
 from enum import Enum
+import contextvars
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 MEMORY_DIR = BASE_DIR / "memory"
@@ -56,25 +57,47 @@ SECURITY_AUTHORIZED         = SecurityTier.AUTHORIZED.value
 SECURITY_OWNER_ONLY         = SecurityTier.OWNER_ONLY.value
 SECURITY_HIGH_RISK          = SecurityTier.HIGH_RISK_FINANCIAL.value
 
-# Global Speaker State for current session / turn
-_current_speaker: UserRole = UserRole.OWNER
+# Per-request / per-coroutine execution context (defaults strictly to UNKNOWN, fail-closed)
+_speaker_context: contextvars.ContextVar[UserRole] = contextvars.ContextVar(
+    "current_speaker", default=UserRole.UNKNOWN
+)
+_current_speaker: UserRole = UserRole.UNKNOWN
 
 
 def set_current_speaker(role: UserRole | str) -> None:
+    """Thread-safe and async-safe: sets speaker role in current context."""
     global _current_speaker
+    target_role = UserRole.UNKNOWN
     if isinstance(role, str):
         val = role.upper()
         for r in UserRole:
             if r.value == val or r.name == val:
-                _current_speaker = r
-                return
-        _current_speaker = UserRole.UNKNOWN
+                target_role = r
+                break
     elif isinstance(role, UserRole):
-        _current_speaker = role
+        target_role = role
+
+    _current_speaker = target_role
+    try:
+        _speaker_context.set(target_role)
+    except Exception:
+        pass
 
 
 def get_current_speaker() -> str:
-    return _current_speaker.value
+    """Returns the active speaker role value, defaulting to UNKNOWN."""
+    try:
+        return _speaker_context.get().value
+    except Exception:
+        return _current_speaker.value
+
+
+def get_current_speaker_role() -> UserRole:
+    """Returns the active speaker UserRole enum instance."""
+    try:
+        return _speaker_context.get()
+    except Exception:
+        return _current_speaker
 
 # Tool Classification Catalog
 ACTION_SECURITY_LEVELS: Dict[str, str] = {
@@ -343,20 +366,30 @@ def check_permission(
         speaker_auth_state = str(second_arg) if second_arg is not None else None
         tier_str = ACTION_SECURITY_LEVELS.get(action_name, SECURITY_AUTHORIZED)
 
+    active_role = get_current_speaker_role()
+
     if speaker_auth_state is None:
         try:
             from core.owner_session import get_owner_session
-            if get_owner_session().is_owner_session_active() and _current_speaker != UserRole.TEMPORARY_GUEST:
+            owner_sess = get_owner_session()
+            if owner_sess.is_owner_session_active() and active_role == UserRole.OWNER:
                 speaker_auth_state = "OWNER_AUTHENTICATED"
         except Exception:
             pass
 
     if speaker_auth_state is None:
-        if _current_speaker == UserRole.OWNER:
-            speaker_auth_state = "OWNER_AUTHENTICATED"
-        elif _current_speaker == UserRole.AUTHORIZED_PERSON:
+        if active_role == UserRole.OWNER:
+            try:
+                from core.owner_session import get_owner_session
+                if get_owner_session().is_owner_session_active():
+                    speaker_auth_state = "OWNER_AUTHENTICATED"
+                else:
+                    speaker_auth_state = "UNKNOWN"
+            except Exception:
+                speaker_auth_state = "UNKNOWN"
+        elif active_role == UserRole.AUTHORIZED_PERSON:
             speaker_auth_state = "TRUSTED_PERSON"
-        elif _current_speaker == UserRole.TEMPORARY_GUEST:
+        elif active_role == UserRole.TEMPORARY_GUEST:
             speaker_auth_state = "TEMPORARY_GUEST"
         else:
             speaker_auth_state = "UNKNOWN"

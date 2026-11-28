@@ -13,6 +13,7 @@ Implements:
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import os
 import secrets
@@ -25,6 +26,29 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 MEMORY_DIR = BASE_DIR / "memory"
 AUTH_FILE = MEMORY_DIR / "owner_auth.json"
 SESSION_FILE = MEMORY_DIR / "owner_session.json"
+SECRET_KEY_FILE = MEMORY_DIR / ".session_secret"
+
+
+def _get_signing_key() -> bytes:
+    """Retrieve or generate per-installation machine-bound signing key for session HMAC."""
+    if SECRET_KEY_FILE.is_file():
+        try:
+            k = SECRET_KEY_FILE.read_bytes()
+            if len(k) >= 32:
+                return k
+        except Exception:
+            pass
+    k = secrets.token_bytes(32)
+    try:
+        MEMORY_DIR.mkdir(parents=True, exist_ok=True)
+        SECRET_KEY_FILE.write_bytes(k)
+        try:
+            os.chmod(SECRET_KEY_FILE, 0o600)
+        except Exception:
+            pass
+    except Exception:
+        pass
+    return k
 
 DEFAULT_SESSION_TTL_SECONDS = 1800  # 30 minutes sliding window
 
@@ -137,8 +161,8 @@ class OwnerSessionManager:
 
         # Generate fresh salt
         self._salt = secrets.token_hex(16)
-        # Default dynamic PIN is hashed immediately into memory/owner_auth.json and never stored in plain text
-        initial_pin = "4921"
+        # Default dynamic PIN is cryptographically generated and hashed immediately into memory/owner_auth.json
+        initial_pin = f"{secrets.randbelow(900000) + 100000}"
         self._pin_hash = self._hash_pin(initial_pin, self._salt)
         self._save_credentials()
 
@@ -302,10 +326,22 @@ class OwnerSessionManager:
     def gate_operation(self, action_name: str, is_sensitive: bool = False) -> Tuple[bool, str]:
         return self.check_operation_allowed(action_name, is_sensitive=is_sensitive)
 
+    def _compute_session_hmac(self, session_dict: dict) -> str:
+        key = _get_signing_key()
+        state_copy = {k: v for k, v in session_dict.items() if k != "_hmac"}
+        canonical_bytes = json.dumps(state_copy, sort_keys=True).encode("utf-8")
+        return hmac.new(key, canonical_bytes, hashlib.sha256).hexdigest()
+
     def _save_session(self) -> None:
         if self._session and self._session.is_valid:
             try:
-                SESSION_FILE.write_text(json.dumps(asdict(self._session), indent=2), encoding="utf-8")
+                data = asdict(self._session)
+                data["_hmac"] = self._compute_session_hmac(data)
+                SESSION_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
+                try:
+                    os.chmod(SESSION_FILE, 0o600)
+                except Exception:
+                    pass
             except Exception:
                 pass
 
@@ -313,6 +349,12 @@ class OwnerSessionManager:
         if SESSION_FILE.is_file():
             try:
                 data = json.loads(SESSION_FILE.read_text(encoding="utf-8"))
+                stored_hmac = data.pop("_hmac", None)
+                if not stored_hmac:
+                    return
+                expected_hmac = self._compute_session_hmac(data)
+                if not secrets.compare_digest(stored_hmac, expected_hmac):
+                    return
                 sess = OwnerSessionState(**data)
                 if sess.is_valid:
                     self._session = sess
