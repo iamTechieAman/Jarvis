@@ -17,7 +17,15 @@ from core.permissions import (
 class TestOwnerSession(unittest.TestCase):
 
     def setUp(self):
+        from pathlib import Path
+        self._auth_file = Path(__file__).resolve().parent.parent / "memory" / "owner_auth.json"
+        self._auth_backup = self._auth_file.read_bytes() if self._auth_file.is_file() else None
         self.mgr = get_owner_session()
+        self.mgr.revoke_session()
+
+    def tearDown(self):
+        if self._auth_backup is not None and self._auth_file is not None:
+            self._auth_file.write_bytes(self._auth_backup)
         self.mgr.revoke_session()
 
     def test_01_session_lifecycle(self):

@@ -2205,8 +2205,8 @@ class JarvisLive:
                                 from core.permissions import set_current_speaker, UserRole
                                 from core.owner_session import get_owner_session
                                 owner_sess = get_owner_session()
-                                if match and score >= 0.55:
-                                    owner_sess.authenticate_owner("voice_biometrics", confidence=score)
+                                if match and score >= 0.78:
+                                    owner_sess.authenticate_owner("dual_biometric", confidence=score)
                                     set_current_speaker(UserRole.OWNER)
                                 elif voice_verifier.is_voice_match_enabled():
                                     # Voice match is enrolled and active, but this turn did NOT match the owner
@@ -3222,22 +3222,29 @@ class JarvisLive:
             print(f"[Dashboard] Disabled: {e}")
             self._dashboard = None
 
-        # ── H3.5 Startup Owner Face Recognition & Authentication ───────────
+        # ── Startup Dual Biometric Owner Authentication ────────────────────
         try:
-            from core.face_intelligence import get_face_intelligence_engine
-            face_engine = get_face_intelligence_engine()
-            face_res = face_engine.analyze_startup_owner_presence()
-            if face_res.face_detected and face_res.is_owner_match:
-                greeting = face_engine.generate_startup_greeting(face_res)
-                self.ui.write_log(f"SYS: Face Biometrics Verified — {face_res.matched_owner_name} authenticated.")
-                self.ui.write_log(f"JARVIS: \"{greeting}\"")
-                self._startup_greeting = greeting
-            elif face_res.face_detected and not face_res.is_owner_match:
-                self.ui.write_log("SYS: Face detected but does not match enrolled owner profile.")
-            elif face_res.error:
-                print(f"[FaceIntelligence] Startup check: {face_res.error}")
+            from core.dual_biometric import get_dual_biometric_engine
+            db_engine = get_dual_biometric_engine()
+            db_status = db_engine.get_enrollment_status()
+            if db_status.is_fully_enrolled:
+                cam_ok, cam_msg = db_engine._face_engine.check_camera_availability()
+                if cam_ok:
+                    face_res = db_engine._face_engine.analyze_startup_owner_presence()
+                    if face_res.face_detected and face_res.is_owner_match:
+                        greeting = db_engine._face_engine.generate_startup_greeting(face_res)
+                        self.ui.write_log(f"SYS: Face Biometrics Verified (128-dim DCT, Liveness: {face_res.liveness_score:.2f}) — {face_res.matched_owner_name}.")
+                        self.ui.write_log("SYS: Dual Biometric Gate active: Owner mode requires verified voice on speech turn.")
+                        self.ui.write_log(f"JARVIS: \"{greeting}\"")
+                        self._startup_greeting = greeting
+                    elif face_res.face_detected and not face_res.is_owner_match:
+                        self.ui.write_log("SYS: Face detected but does not match enrolled owner profile. Access locked.")
+                    elif not face_res.is_live:
+                        self.ui.write_log(f"SYS: Face liveness failed ({face_res.liveness_score:.2f}). Static spoof rejected.")
+                else:
+                    self.ui.write_log("SYS: Camera device unavailable at startup. Owner mode locked.")
         except Exception as e:
-            print(f"[FaceIntelligence] Startup face recognition bypassed: {e}")
+            print(f"[DualBiometric] Startup authentication check: {e}")
 
         while True:
             try:

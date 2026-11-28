@@ -36,11 +36,14 @@ class TestWhatsAppDesktop(unittest.TestCase):
         self.assertIn("saved WhatsApp contacts", res)
 
     def test_compose_draft(self):
-        res = whatsapp_automation({
-            "action": "compose",
-            "recipient": "Aman",
-            "message": "System test automated dispatch."
-        })
+        res = whatsapp_automation(
+            {
+                "action": "compose",
+                "recipient": "Aman",
+                "message": "System test automated dispatch."
+            },
+            session_memory={"speaker": "OWNER", "owner_authenticated": True}
+        )
         self.assertIn("Confirm send WA_", res)
 
 

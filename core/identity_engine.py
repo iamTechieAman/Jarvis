@@ -242,7 +242,7 @@ def detect_voice_liveness(audio_data: np.ndarray, sample_rate: int = 16000) -> T
 
     # Speaker artificial cutoff check: very low low_ratio + very low high_ratio simultaneously indicates cheap transducer
     if low_ratio < 0.005 and high_ratio < 0.005:
-        score -= 0.25
+        score -= 0.35
         reasons.append("Severe frequency bandwidth clipping typical of external phone loudspeaker")
 
     score = max(0.0, min(1.0, score))
@@ -434,7 +434,7 @@ def enroll_owner_profile(
         "sample_rate": sample_rate,
         "enabled": True,
         "calibrated_real": True,
-        "vector": centroid.tolist()[:20]
+        "vector": centroid.tolist()
     }
     try:
         legacy_file.write_text(json.dumps(legacy_payload, indent=2), encoding="utf-8")

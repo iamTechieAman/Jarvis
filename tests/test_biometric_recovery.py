@@ -26,8 +26,15 @@ from core import voice_verifier, identity_engine
 class TestBiometricRecovery(unittest.TestCase):
 
     def setUp(self):
+        self._auth_file = Path(__file__).resolve().parent.parent / "memory" / "owner_auth.json"
+        self._auth_backup = self._auth_file.read_bytes() if self._auth_file.is_file() else None
         self.ceremony = BiometricRecoveryCeremony(owner_name="Aman Kumar")
         self.osm = get_owner_session()
+        self.osm.end_session()
+
+    def tearDown(self):
+        if self._auth_backup is not None and self._auth_file is not None:
+            self._auth_file.write_bytes(self._auth_backup)
         self.osm.end_session()
 
     def test_01_console_authorization(self):
@@ -80,7 +87,7 @@ class TestBiometricRecovery(unittest.TestCase):
         moving_frames = []
         for i in range(6):
             f = frame.copy()
-            f[:, :] = int(120 + (i % 2) * 6)
+            f[:, :] = int(120 + i * 2)
             moving_frames.append(f)
         is_live_m, score_m = fe.verify_liveness(moving_frames)
         self.assertTrue(is_live_m)

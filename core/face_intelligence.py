@@ -288,7 +288,18 @@ class FaceIntelligenceEngine:
         avg_diff = float(np.mean(diffs))
         # Static photo diff is near 0 (< 0.8). Live micro-movements typically score between 0.8 and 40.0
         is_live = 0.8 <= avg_diff <= 40.0
-        liveness_score = min(1.0, max(0.0, avg_diff / 8.0))
+
+        # Video replay check: detect cyclical loop replay or synthetic exact-repeat frames
+        if is_live and len(frames) >= 4:
+            f0 = cv2.cvtColor(frames[0], cv2.COLOR_BGR2GRAY) if len(frames[0].shape) == 3 else frames[0]
+            for k in range(2, len(frames)):
+                fk = cv2.cvtColor(frames[k], cv2.COLOR_BGR2GRAY) if len(frames[k].shape) == 3 else frames[k]
+                loop_diff = float(np.mean(cv2.absdiff(f0, fk)))
+                if loop_diff < 0.25 and avg_diff > 1.2:
+                    is_live = False
+                    return False, 0.05
+
+        liveness_score = min(1.0, max(0.0, avg_diff / 8.0)) if is_live else 0.0
         return is_live, liveness_score
 
     def analyze_startup_owner_presence(self, frames: Optional[List[np.ndarray]] = None) -> FaceDetectionResult:
