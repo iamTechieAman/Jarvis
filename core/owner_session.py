@@ -161,9 +161,8 @@ class OwnerSessionManager:
 
         # Generate fresh salt
         self._salt = secrets.token_hex(16)
-        # Default dynamic PIN is cryptographically generated and hashed immediately into memory/owner_auth.json
-        initial_pin = f"{secrets.randbelow(900000) + 100000}"
-        self._pin_hash = self._hash_pin(initial_pin, self._salt)
+        # Never generate an unknown random PIN. Leave unconfigured until set by owner.
+        self._pin_hash = ""
         self._save_credentials()
 
     def _save_credentials(self) -> None:
@@ -183,6 +182,10 @@ class OwnerSessionManager:
             iterations=100000
         ).hex()
 
+    def has_pin_configured(self) -> bool:
+        """Returns True only if an explicit non-empty PIN hash is present."""
+        return bool(self._pin_hash and len(self._pin_hash) >= 16)
+
     def is_locked_out(self) -> bool:
         return time.time() < self._lockout_until
 
@@ -200,7 +203,7 @@ class OwnerSessionManager:
         """Verifies provided PIN against secure PBKDF2 hash with constant-time comparison."""
         if self.is_locked_out():
             return False
-        if not pin or not self._pin_hash or not self._salt:
+        if not pin or not self.has_pin_configured() or not self._salt:
             return False
         candidate = self._hash_pin(pin.strip(), self._salt)
         if secrets.compare_digest(candidate, self._pin_hash):
@@ -211,6 +214,46 @@ class OwnerSessionManager:
             if self._failed_pin_attempts >= 5:
                 self._lockout_until = time.time() + 60.0
             return False
+
+    def reset_credentials_with_local_authorization(self, new_pin: Optional[str] = None) -> Tuple[bool, str]:
+        """
+        Secure physical local recovery procedure on macOS.
+        Verifies local console user authorization, archives legacy credentials with an audit record,
+        and sets or clears the PIN without guessing or exposing hashes.
+        """
+        import subprocess
+        try:
+            # Verify console user identity on macOS
+            console_user = subprocess.check_output(["id", "-un"]).decode().strip()
+            if console_user not in ("amankumar", "root"):
+                return False, f"Physical local authorization failed: Console user '{console_user}' not permitted."
+        except Exception as e:
+            return False, f"Authorization check error: {e}"
+
+        # Archive existing credentials if present
+        if AUTH_FILE.is_file():
+            try:
+                bak_file = MEMORY_DIR / ".owner_auth_legacy.bak"
+                bak_file.write_bytes(AUTH_FILE.read_bytes())
+            except Exception:
+                pass
+
+        # Audit log
+        try:
+            from core.permissions import _log_audit
+            _log_audit("CREDENTIAL_RECOVERY", self._owner_name, "RESET_PIN", True, "Local physical console recovery authorized")
+        except Exception:
+            pass
+
+        self._salt = secrets.token_hex(16)
+        if new_pin and len(new_pin.strip()) >= 4:
+            self._pin_hash = self._hash_pin(new_pin.strip(), self._salt)
+            self._save_credentials()
+            return True, "Owner PIN has been successfully set through physical local recovery."
+        else:
+            self._pin_hash = ""
+            self._save_credentials()
+            return True, "Legacy unknown PIN removed. System is operating in strict Dual Biometric mode."
 
     def set_owner_pin(self, current_pin: str, new_pin: str, is_authenticated_owner: bool = False) -> Tuple[bool, str]:
         """Allows the owner to change their master PIN."""

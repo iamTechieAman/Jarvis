@@ -4,7 +4,7 @@ Contributed by Aman Kumar (@iamTechieAman).
 
 Supports voice commands:
   - "JARVIS, arm anti-theft guard" / "Secure my phone"
-  - "JARVIS, disarm security with master PIN" / "Silence alarm"
+  - "JARVIS, disarm security" / "Silence alarm"
   - "JARVIS, anti-theft status" / "Show theft incidents"
   - "JARVIS, test anti-theft siren"
 """
@@ -98,7 +98,7 @@ def anti_theft_action(parameters: dict, player=None, session_memory=None) -> str
                 f"**Trigger Reason:** {inc.trigger_reason}\n\n"
                 f"**Device:** {inc.device_name}\n\n"
                 f"**Timestamp:** `{inc.timestamp}`\n\n"
-                "> Maximum volume emergency siren active. Say **'JARVIS, disarm security'** or enter your master PIN to silence."
+                "> Maximum volume emergency siren active. Say **'JARVIS, disarm security'** to authenticate and silence."
             )
         return "Simulated anti-theft alarm triggered, sir! Emergency siren active. Say 'JARVIS, disarm security' to stand down."
 
@@ -110,7 +110,7 @@ TOOL = {
     "description": (
         "Anti-Theft Siren Guard and Intrusion Defense Tool for JARVIS H3.2. "
         "Arms device protection against unauthorized physical lifting, charger disconnection, and movement. "
-        "Sounds emergency siren upon intrusion and requires verified owner voice or PIN to disarm."
+        "Sounds emergency siren upon intrusion and requires verified owner voice authentication to disarm."
     ),
     "parameters": {
         "type": "OBJECT",
@@ -121,7 +121,7 @@ TOOL = {
             },
             "pin": {
                 "type": "STRING",
-                "description": "Owner Master Disarm PIN code"
+                "description": "Optional fallback disarm code if PIN is configured"
             },
             "delay": {
                 "type": "INTEGER",

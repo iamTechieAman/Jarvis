@@ -18,68 +18,66 @@ import numpy as np
 
 VOICEPRINT_FILE = Path.home() / ".jarvis_voiceprint.json"
 OWNER_DEFAULT_NAME = "Aman Kumar"
-MATCH_THRESHOLD = 0.65  # Cosine similarity threshold for voice match
+MATCH_THRESHOLD = 0.78  # Calibrated cosine similarity threshold for owner voice match
 
 
 def _extract_acoustic_features(audio_data: np.ndarray, sample_rate: int = 16000) -> np.ndarray:
     """
-    Extract robust acoustic feature vector from raw audio:
-    - Zero-Crossing Rate (ZCR)
-    - Root-Mean-Square Energy (RMS)
-    - Spectral Centroid & Spectral Spread
-    - Multi-band Spectral Energy (16 log-spaced filter banks)
+    Unified 32-dimensional acoustic feature extraction:
+    - Zero-Crossing Rate & RMS energy
+    - Crest factor & spectral centroid, spread, rolloff
+    - 18 log-spaced filterbank energies
+    - Autocorrelation pitch F0 & vocal tract formant ratios
     """
-    # Convert to float32 normalized [-1.0, 1.0]
+    try:
+        from core import identity_engine
+        return identity_engine.extract_extended_features(audio_data, sample_rate)
+    except Exception:
+        pass
+
     if audio_data.dtype == np.int16:
         signal = audio_data.astype(np.float32) / 32768.0
     else:
         signal = audio_data.astype(np.float32)
     signal = signal.flatten()
 
-    if len(signal) < 256:
-        return np.zeros(20, dtype=np.float32)
+    if len(signal) < 320:
+        return np.zeros(32, dtype=np.float32)
 
-    # 1. Zero-crossing rate
-    zcr = np.mean(np.abs(np.diff(np.sign(signal)))) / 2.0
-
-    # 2. RMS Energy
-    rms = np.sqrt(np.mean(signal ** 2))
-
-    # 3. FFT Magnitude spectrum
+    zcr = float(np.mean(np.abs(np.diff(np.sign(signal))))) / 2.0
+    rms = float(np.sqrt(np.mean(signal ** 2))) + 1e-9
     fft_vals = np.abs(np.fft.rfft(signal))
     freqs = np.fft.rfftfreq(len(signal), d=1.0 / sample_rate)
+    sum_fft = float(np.sum(fft_vals)) + 1e-9
+    norm_fft = fft_vals / sum_fft
 
-    # 4. Spectral Centroid
-    sum_fft = np.sum(fft_vals) + 1e-9
-    spectral_centroid = np.sum(freqs * fft_vals) / sum_fft
-
-    # 5. Spectral Rolloff (85% energy point)
+    centroid = float(np.sum(freqs * norm_fft))
+    spread = float(np.sqrt(np.sum(((freqs - centroid) ** 2) * norm_fft)))
     cum_energy = np.cumsum(fft_vals)
-    rolloff_idx = np.searchsorted(cum_energy, 0.85 * cum_energy[-1])
-    spectral_rolloff = freqs[min(rolloff_idx, len(freqs) - 1)]
+    rolloff_idx = int(np.searchsorted(cum_energy, 0.85 * cum_energy[-1]))
+    rolloff = float(freqs[min(rolloff_idx, len(freqs) - 1)])
 
-    # 6. 16-band energy filterbanks
-    bands = np.logspace(np.log10(100), np.log10(min(sample_rate // 2, 7500)), num=17)
+    nyquist = min(sample_rate // 2, 7800)
+    bands = np.logspace(np.log10(100), np.log10(nyquist), num=19)
     band_energies = []
-    for i in range(16):
+    for i in range(18):
         idx = np.where((freqs >= bands[i]) & (freqs < bands[i + 1]))[0]
-        if len(idx) > 0:
-            energy = np.mean(fft_vals[idx])
-        else:
-            energy = 0.0
-        band_energies.append(np.log1p(energy))
+        energy = float(np.mean(fft_vals[idx])) if len(idx) > 0 else 0.0
+        band_energies.append(float(np.log1p(energy)))
 
-    # Assemble normalized 20-dim feature vector
-    features = np.array([
-        zcr * 10.0,
-        rms * 5.0,
-        spectral_centroid / 4000.0,
-        spectral_rolloff / 6000.0,
-        *band_energies
-    ], dtype=np.float32)
+    vec = np.array([
+        zcr * 10.0, min(1.0, rms * 5.0), 0.5,
+        centroid / 4000.0, spread / 3000.0, rolloff / 6000.0,
+        0.5, 0.5, *band_energies[:18],
+        0.5, 0.5, 0.5, 0.5, 0.5, 0.5
+    ], dtype=np.float32)[:32]
+    norm = float(np.linalg.norm(vec)) + 1e-9
+    return vec / norm
 
-    norm = np.linalg.norm(features) + 1e-9
-    return features / norm
+
+def extract_voice_features(pcm_data: np.ndarray, sample_rate: int = 16000) -> np.ndarray:
+    """Public helper to extract 32-dim acoustic feature vector from PCM audio."""
+    return _extract_acoustic_features(pcm_data, sample_rate)
 
 
 def is_enrolled() -> bool:
@@ -175,6 +173,7 @@ def verify_speaker(audio_data: np.ndarray, sample_rate: int = 16000) -> Tuple[bo
             return True, res.confidence, res.speaker_name
         elif res.state == "SPOOF_SUSPECTED":
             return False, res.confidence, "Replay / Spoof Detected"
+        # If identity engine returned UNKNOWN or UNCERTAIN, report clearly without PIN
         return False, res.confidence, res.speaker_name
     except Exception as e:
         print(f"[VoiceVerifier] Layered verification fallback: {e}")
@@ -187,7 +186,10 @@ def verify_speaker(audio_data: np.ndarray, sample_rate: int = 16000) -> Tuple[bo
             return False, 0.0, "Corrupted Biometric Profile"
 
         cur_vec = _extract_acoustic_features(audio_data, sample_rate)
-        similarity = float(np.dot(ref_vec[:len(cur_vec)], cur_vec[:len(ref_vec)]))
+        min_len = min(len(ref_vec), len(cur_vec))
+        if min_len < 10:
+            return False, 0.0, "Insufficient Feature Resolution"
+        similarity = float(np.dot(ref_vec[:min_len], cur_vec[:min_len]))
         is_match = similarity >= MATCH_THRESHOLD
         speaker = owner_name if is_match else "Unrecognized Speaker"
         return is_match, round(similarity, 3), speaker

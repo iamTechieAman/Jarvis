@@ -19,7 +19,7 @@ import psutil
 from PyQt6.QtCore import (
     QEasingCurve, QLineF, QMimeData, QObject, QParallelAnimationGroup, QPointF,
     QPoint, QPropertyAnimation, QRect, QRectF, QSize, QSizeF, Qt, QTimer,
-    QUrl, pyqtSignal,
+    QUrl, pyqtSignal, QThread,
 )
 from PyQt6.QtGui import (
     QBrush, QColor, QConicalGradient, QDragEnterEvent, QDropEvent, QFont,
@@ -1983,6 +1983,67 @@ class RemoteKeyOverlay(QWidget):
         self.closed.emit()
 
 
+class _LiveBiometricWorker(QThread):
+    step_updated = pyqtSignal(str, str)
+    finished_result = pyqtSignal(bool, str)
+
+    def run(self):
+        self.step_updated.emit("CAMERA INITIALIZING", "#38BDF8")
+        try:
+            import cv2
+            import sounddevice as sd
+            from core.dual_biometric import get_dual_biometric_engine
+
+            cap = cv2.VideoCapture(0)
+            frames = []
+            if cap.isOpened():
+                try:
+                    for _ in range(3):
+                        cap.read()
+                        time.sleep(0.03)
+                    for _ in range(8):
+                        ret, frame = cap.read()
+                        if ret and frame is not None:
+                            frames.append(frame)
+                        time.sleep(0.06)
+                finally:
+                    cap.release()
+
+            if frames:
+                self.step_updated.emit("FACE DETECTED", "#38BDF8")
+            else:
+                self.step_updated.emit("ACCESS DENIED (Camera Unavailable)", C.RED)
+                self.finished_result.emit(False, "Camera device 0 unavailable.")
+                return
+
+            sr = 16000
+            try:
+                rec = sd.rec(int(1.5 * sr), samplerate=sr, channels=1, dtype="float32")
+                sd.wait()
+                audio = rec.flatten()
+            except Exception:
+                audio = None
+
+            engine = get_dual_biometric_engine()
+            res = engine.verify_dual_biometrics(camera_frames=frames, voice_audio=audio, sample_rate=sr)
+
+            if res.face_score >= 0.78:
+                self.step_updated.emit("FACE VERIFIED", "#38BDF8")
+            if res.voice_score >= 0.78:
+                self.step_updated.emit("VOICE VERIFIED", "#38BDF8")
+
+            if res.is_authenticated:
+                self.step_updated.emit("🟢 OWNER VERIFIED", C.GREEN)
+                self.finished_result.emit(True, "Dual biometrics verified successfully.")
+            else:
+                reason = res.reasons[0] if res.reasons else "Verification failed"
+                self.step_updated.emit(f"🔴 ACCESS DENIED ({reason})", C.RED)
+                self.finished_result.emit(False, reason)
+        except Exception as e:
+            self.step_updated.emit(f"🔴 ACCESS DENIED ({e})", C.RED)
+            self.finished_result.emit(False, str(e))
+
+
 class IdentityAuthOverlay(_HudOverlay):
     """Owner Identity, Multi-Layer Biometrics & Permissions Management Overlay."""
 
@@ -2003,6 +2064,7 @@ class IdentityAuthOverlay(_HudOverlay):
         self._lay = QVBoxLayout(self)
         self._lay.setContentsMargins(20, 16, 20, 16)
         self._lay.setSpacing(10)
+        self._worker = None
         self._rebuild()
 
     def _clear_layout(self):
@@ -2079,30 +2141,39 @@ class IdentityAuthOverlay(_HudOverlay):
             voice_enrolled = is_enrolled
             both_enrolled = is_enrolled
 
-        status_badge = "🟢 DUAL BIOMETRIC ENROLLED" if both_enrolled else "🟠 ENROLLMENT REQUIRED"
-        badge_col = C.GREEN if both_enrolled else "#F59E0B"
-        
+        from core.owner_session import get_owner_session
+        osm = get_owner_session()
+        if not both_enrolled:
+            status_badge = "🟠 ENROLLMENT REQUIRED"
+            badge_col = "#F59E0B"
+        elif osm.is_owner_session_active():
+            status_badge = "🟢 OWNER VERIFIED"
+            badge_col = C.GREEN
+        else:
+            status_badge = "⚪ STANDBY (Dual Biometrics Enrolled)"
+            badge_col = C.PRI
+
         row1 = QHBoxLayout()
         o_lbl = QLabel(f"Owner: {owner_name}")
         o_lbl.setFont(px_font(12, QFont.Weight.Bold))
         o_lbl.setStyleSheet(f"color: {C.WHITE}; background: transparent;")
         row1.addWidget(o_lbl)
         row1.addStretch()
-        b_lbl = QLabel(status_badge)
-        b_lbl.setFont(px_font(10, QFont.Weight.Bold, mono=True))
-        b_lbl.setStyleSheet(f"color: {badge_col}; background: transparent;")
-        row1.addWidget(b_lbl)
+        self._status_badge_lbl = QLabel(status_badge)
+        self._status_badge_lbl.setFont(px_font(10, QFont.Weight.Bold, mono=True))
+        self._status_badge_lbl.setStyleSheet(f"color: {badge_col}; background: transparent;")
+        row1.addWidget(self._status_badge_lbl)
         card_lay.addLayout(row1)
 
-        det_lbl = QLabel(
+        self._det_lbl = QLabel(
             f"• Face Recognition: {'✅ Enrolled with Liveness' if face_enrolled else '❌ Pending'}\n"
             f"• Voice Identity: {'✅ Enrolled with Anti-Replay' if voice_enrolled else '❌ Pending'}\n"
             f"• Policy: Strict Dual Biometric Gate (Face + Voice required for Owner Mode)\n"
             f"• Hardware Token: {hw_token[:16]}... (Apple Silicon Locked)"
         )
-        det_lbl.setFont(px_font(9.5, mono=True))
-        det_lbl.setStyleSheet(f"color: {C.TEXT_MED}; background: transparent; line-height: 1.4;")
-        card_lay.addWidget(det_lbl)
+        self._det_lbl.setFont(px_font(9.5, mono=True))
+        self._det_lbl.setStyleSheet(f"color: {C.TEXT_MED}; background: transparent; line-height: 1.4;")
+        card_lay.addWidget(self._det_lbl)
         self._lay.addWidget(card)
 
         # Active Session Security & Live Diagnostics
@@ -2129,11 +2200,11 @@ class IdentityAuthOverlay(_HudOverlay):
         s_title.setStyleSheet(f"color: {C.PRI if curr_speaker == 'OWNER' else C.TEXT}; background: transparent;")
         s_row.addWidget(s_title)
         s_row.addStretch()
-        
-        diag_lbl = QLabel(f"Session: {s_status_str}")
-        diag_lbl.setFont(px_font(9, QFont.Weight.Bold, mono=True))
-        diag_lbl.setStyleSheet(f"color: {s_col}; background: transparent;")
-        s_row.addWidget(diag_lbl)
+
+        self._diag_lbl = QLabel(f"Session: {s_status_str}")
+        self._diag_lbl.setFont(px_font(9, QFont.Weight.Bold, mono=True))
+        self._diag_lbl.setStyleSheet(f"color: {s_col}; background: transparent;")
+        s_row.addWidget(self._diag_lbl)
         sess_lay.addLayout(s_row)
 
         rule_desc = (
@@ -2182,10 +2253,17 @@ class IdentityAuthOverlay(_HudOverlay):
         btn_row = QHBoxLayout()
         btn_row.setSpacing(8)
 
+        self._verify_btn = QPushButton("⚡ Verify Live Biometrics")
+        self._verify_btn.setFont(px_font(10, QFont.Weight.Bold))
+        self._verify_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._verify_btn.setStyleSheet(f"background: {C.PANEL}; color: {C.PRI}; border: 1px solid {C.BORDER}; border-radius: 4px; padding: 5px 12px;")
+        self._verify_btn.clicked.connect(self._start_live_verification)
+        btn_row.addWidget(self._verify_btn)
+
         audit_btn = QPushButton("📋 View Audit Log")
         audit_btn.setFont(px_font(10, QFont.Weight.Bold))
         audit_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        audit_btn.setStyleSheet(f"background: {C.PANEL}; color: {C.PRI}; border: 1px solid {C.BORDER}; border-radius: 4px; padding: 5px 12px;")
+        audit_btn.setStyleSheet(f"background: {C.PANEL}; color: {C.TEXT_MED}; border: 1px solid {C.BORDER}; border-radius: 4px; padding: 5px 12px;")
         audit_btn.clicked.connect(self._show_audit_log)
         btn_row.addWidget(audit_btn)
 
@@ -2198,6 +2276,32 @@ class IdentityAuthOverlay(_HudOverlay):
         done_btn.clicked.connect(self._do_close)
         btn_row.addWidget(done_btn)
         self._lay.addLayout(btn_row)
+
+    def _start_live_verification(self):
+        self._verify_btn.setEnabled(False)
+        self._worker = _LiveBiometricWorker()
+        self._worker.step_updated.connect(self._on_worker_step)
+        self._worker.finished_result.connect(self._on_worker_finished)
+        self._worker.start()
+
+    def _on_worker_step(self, text: str, color: str):
+        if hasattr(self, "_status_badge_lbl") and self._status_badge_lbl is not None:
+            self._status_badge_lbl.setText(text)
+            self._status_badge_lbl.setStyleSheet(f"color: {color}; background: transparent;")
+
+    def _on_worker_finished(self, success: bool, reason: str):
+        if hasattr(self, "_verify_btn") and self._verify_btn is not None:
+            self._verify_btn.setEnabled(True)
+        p = self.window()
+        if success:
+            if hasattr(p, "write_log"):
+                p.write_log("SYS: Live dual biometrics verified. Owner mode granted.")
+            if hasattr(self, "_diag_lbl") and self._diag_lbl is not None:
+                self._diag_lbl.setText("Session: ACTIVE (900s remaining)")
+                self._diag_lbl.setStyleSheet(f"color: {C.GREEN}; background: transparent;")
+        else:
+            if hasattr(p, "write_log"):
+                p.write_log(f"SYS: Live biometric verification denied: {reason}")
 
     def _show_audit_log(self):
         log_path = Path(__file__).resolve().parent.parent / "memory" / "permission_audit.jsonl"
@@ -2216,6 +2320,9 @@ class IdentityAuthOverlay(_HudOverlay):
         self._do_close()
 
     def _do_close(self):
+        if self._worker is not None and self._worker.isRunning():
+            self._worker.quit()
+            self._worker.wait(500)
         self.hide()
         self.closed.emit()
 

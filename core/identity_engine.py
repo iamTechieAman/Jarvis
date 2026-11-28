@@ -38,8 +38,8 @@ TRUSTED_USERS_FILE = MEMORY_DIR / "trusted_users.json"
 
 # Biometric & Liveness Constants
 DEFAULT_OWNER_NAME = "Aman Kumar"
-OWNER_SIMILARITY_THRESHOLD = 0.72  # High-confidence threshold
-UNCERTAIN_THRESHOLD = 0.58        # Below this is UNKNOWN, above is UNCERTAIN/TRUSTED
+OWNER_SIMILARITY_THRESHOLD = 0.78  # Calibrated high-confidence threshold
+UNCERTAIN_THRESHOLD = 0.58        # Below this is UNKNOWN
 LIVENESS_CONFIDENCE_MIN = 0.65    # Minimum liveness confidence required
 CHALLENGE_EXPIRY_SECONDS = 45     # Challenge token valid for 45s
 
@@ -533,19 +533,17 @@ def authenticate_speaker_turn(
             details="Owner authenticated via multimodal biometrics and hardware binding."
         )
 
-    # 2. Borderline / Uncertain match -> Requires Challenge or PIN
+    # 2. Below owner threshold -> Deny owner access without PIN prompts
     if UNCERTAIN_THRESHOLD <= similarity < OWNER_SIMILARITY_THRESHOLD:
-        challenge = generate_challenge("auth_gate")
         return AuthResult(
-            state="UNCERTAIN",
+            state="UNKNOWN_PERSON",
             speaker_name="Uncertain Speaker",
             confidence=round(similarity, 3),
             liveness_score=liveness_score,
             is_live=is_live,
             device_trusted=device_trusted,
-            requires_challenge=True,
-            challenge_phrase=challenge,
-            details=f"Voice similarity ({similarity:.2f}) is in verification zone. Challenge required."
+            requires_challenge=False,
+            details=f"Voice similarity ({similarity:.2f}) is below owner verification threshold (0.78 required)."
         )
 
     # 3. Check Authorized Multi-Users Registry

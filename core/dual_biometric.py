@@ -117,43 +117,14 @@ class DualBiometricEngine:
         frames: List[np.ndarray],
         owner_name: str = "Aman Kumar"
     ) -> Tuple[bool, str]:
-        """Enrolls owner facial features from multiple high-quality video frames."""
+        """Enrolls owner facial features from multiple high-quality video frames with 128-dim model."""
         if not frames:
             return False, "No camera frames provided for face enrollment."
 
-        # Check multi-frame liveness to prevent photo enrollment
-        is_live, live_score = self._face_engine.verify_liveness(frames)
-        if not is_live:
-            return False, f"Face enrollment rejected: Static photo or spoof detected (liveness score: {live_score:.2f})."
-
-        # Detect face bounding boxes across frames
-        valid_faces = 0
-        feature_hashes = []
-        for frame in frames:
-            faces = self._face_engine.detect_faces(frame)
-            if len(faces) == 1:
-                valid_faces += 1
-                gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if len(frame.shape) == 3 else frame
-                x, y, w, h = faces[0]
-                crop = gray[y:y+h, x:x+w]
-                feature_hashes.append(hashlib.sha256(crop.tobytes()).hexdigest()[:16])
-
-        if valid_faces < len(frames) // 2:
-            return False, "Face enrollment failed: Exactly one face must be consistently visible."
-
-        # Save local template
-        profile_data = {
-            "enrolled": True,
-            "owner_id": "OWNER_PRIMARY",
-            "owner_name": owner_name,
-            "enrolled_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-            "facial_signature_hash": feature_hashes[0] if feature_hashes else "sig_hash_enrolled",
-            "liveness_requirement": "STRICT_MULTI_FRAME",
-            "privacy_mode": "AIR_GAPPED_LOCAL_ONLY"
-        }
-        self._face_engine.save_profiles(profile_data)
-        logger.info(f"[DualBiometric] Face profile enrolled for {owner_name}.")
-        return True, f"Face profile successfully enrolled for {owner_name} with verified liveness."
+        ok, msg = self._face_engine.enroll_face_embedding(frames, owner_name=owner_name)
+        if ok:
+            logger.info(f"[DualBiometric] Face profile enrolled for {owner_name}.")
+        return ok, msg
 
     def enroll_voice_sample(
         self,
@@ -161,13 +132,37 @@ class DualBiometricEngine:
         sample_rate: int = 16000,
         owner_name: str = "Aman Kumar"
     ) -> Tuple[bool, str]:
-        """Enrolls owner voice acoustic features."""
+        """Enrolls owner voice acoustic features into unified 32-dimensional profile."""
         if audio_data is None or len(audio_data) < sample_rate:
             return False, "Voice enrollment failed: Sample audio duration too short (need >= 1.0s)."
 
         try:
-            res = voice_verifier.enroll_owner_voice(audio_data, owner_name=owner_name, sample_rate=sample_rate)
-            return True, f"Voice profile successfully enrolled for {owner_name}."
+            from core import identity_engine
+            features = identity_engine.extract_extended_features(audio_data, sample_rate)
+            profile_data = {
+                "owner_name": owner_name,
+                "preferred_address": "Sir",
+                "role": "OWNER",
+                "enrolled": True,
+                "enrolled_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "sample_rate": sample_rate,
+                "vector": features.tolist(),
+                "security_tier": "OWNER_UNRESTRICTED"
+            }
+            OWNER_IDENTITY_FILE.write_text(json.dumps(profile_data, indent=2), encoding="utf-8")
+            
+            # Also update legacy user voiceprint
+            vp_data = {
+                "owner": owner_name,
+                "enrolled_at": profile_data["enrolled_at"],
+                "sample_rate": sample_rate,
+                "enabled": True,
+                "calibrated_real": True,
+                "vector": features.tolist()
+            }
+            VOICEPRINT_FILE.write_text(json.dumps(vp_data, indent=2), encoding="utf-8")
+            logger.info(f"[DualBiometric] Voice profile enrolled for {owner_name} (32-dim).")
+            return True, f"Voice profile successfully enrolled for {owner_name} with verified 32-dim acoustic model."
         except Exception as e:
             return False, f"Voice enrollment exception: {e}"
 

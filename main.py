@@ -1364,8 +1364,29 @@ class JarvisLive:
         except Exception:
             pass
 
-        # Check for explicit PIN unlock in text command (e.g., "unlock 123456" or "pin 123456")
+        # Check for explicit biometric authentication command
         clean_cmd = text.strip().lower()
+        if clean_cmd in ("verify biometrics", "authenticate owner", "unlock system", "dual biometric", "verify identity", "biometric auth"):
+            try:
+                from core.biometric_recovery import BiometricRecoveryCeremony
+                ceremony = BiometricRecoveryCeremony()
+                if hasattr(self.ui, "write_log"):
+                    self.ui.write_log("SYS: Verifying live dual biometrics (Face + Voice)...")
+                ok, reason, details = ceremony.verify_live_dual_biometrics()
+                if ok:
+                    if hasattr(self.ui, "write_log"):
+                        self.ui.write_log("SYS: Dual biometrics verified. Owner mode granted.")
+                    self.speak("Authentication successful, sir. Welcome back.")
+                    return
+                else:
+                    if hasattr(self.ui, "write_log"):
+                        self.ui.write_log(f"SYS: Authentication failed: {reason}. Owner mode locked.")
+                    self.speak(f"Authentication failed: {reason}. Owner mode locked.")
+                    return
+            except Exception as auth_err:
+                print(f"[JARVIS] Biometric auth trigger error: {auth_err}")
+
+        # Check for explicit PIN unlock in text command (e.g., "unlock 123456" or "pin 123456")
         if clean_cmd.startswith("unlock ") or clean_cmd.startswith("pin ") or clean_cmd.startswith("auth "):
             parts = text.strip().split()
             if len(parts) >= 2:
@@ -1374,17 +1395,22 @@ class JarvisLive:
                     from core.owner_session import get_owner_session
                     from core.permissions import set_current_speaker, UserRole
                     sm = get_owner_session()
+                    if not sm.has_pin_configured():
+                        if hasattr(self.ui, "write_log"):
+                            self.ui.write_log("SYS: Master PIN is unconfigured. Dual biometric authentication required.")
+                        self.speak("Master PIN is not configured. Please authenticate using dual biometrics.")
+                        return
                     if sm.verify_pin(candidate_pin):
                         sm.authenticate_owner("pin", confidence=1.0)
                         set_current_speaker(UserRole.OWNER)
                         if hasattr(self.ui, "write_log"):
-                            self.ui.write_log("SYS: Owner authenticated via master PIN.")
+                            self.ui.write_log("SYS: Owner authenticated via configured recovery PIN.")
                         self.speak("Authentication successful, sir. Owner session unlocked.")
                         return
                     else:
                         if hasattr(self.ui, "write_log"):
                             self.ui.write_log("SYS: Authentication failed: Invalid PIN.")
-                        self.speak("Authentication failed: Invalid PIN.")
+                        self.speak("Authentication failed: Invalid PIN. System remains locked.")
                         return
                 except Exception as pin_err:
                     print(f"[JARVIS] PIN verification error: {pin_err}")

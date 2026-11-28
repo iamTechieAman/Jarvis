@@ -8,6 +8,7 @@ ignoring unauthorized voices and background speech.
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from core import voice_verifier
 
@@ -44,7 +45,7 @@ def voice_biometrics(parameters: dict, player=None, session_memory=None) -> str:
 
 ---
 ### 🛡️ Features:
-- **Acoustic Voiceprint:** 20-dimensional spectral & energy profile
+- **Acoustic Voiceprint:** 32-dimensional spectral & energy profile
 - **Background Speaker Filter:** Ignores non-owner voices (TV, strangers)
 - **Say:** *'Calibrate my voice'* to record a fresh voice profile.
 """
