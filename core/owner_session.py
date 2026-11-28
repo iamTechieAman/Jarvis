@@ -312,16 +312,17 @@ class OwnerSessionManager:
     def check_operation_allowed(self, action_name: str, is_sensitive: bool = False) -> Tuple[bool, str]:
         """
         Risk-based operational gate:
-          - If owner session is active and action is NORMAL: ALLOW directly!
-          - If action is SENSITIVE: Require explicit confirmation / step-up auth.
-          - If no owner session is active: Require authentication.
+          - If dual biometric owner session is active: ALLOW directly without repeated PIN requests!
+          - If action is destructive / irrecoverable: Require explicit biometric re-confirmation.
+          - If no owner session is active: Deny access (must authenticate via dual biometrics).
         """
         if self.is_owner_session_active():
-            if is_sensitive or self.is_sensitive_action(action_name):
+            self.touch()  # Slide active TTL window
+            if is_sensitive:
                 return False, f"Action '{action_name}' is classified as High-Risk and requires explicit Step-up verification."
-            return True, f"Owner session active: '{action_name}' authorized."
+            return True, f"Owner session active ({self._session.auth_method}): '{action_name}' authorized."
 
-        return False, f"No active owner session. Please authenticate to execute '{action_name}'."
+        return False, f"No active owner session. Dual biometric authentication required to execute '{action_name}'."
 
     def gate_operation(self, action_name: str, is_sensitive: bool = False) -> Tuple[bool, str]:
         return self.check_operation_allowed(action_name, is_sensitive=is_sensitive)

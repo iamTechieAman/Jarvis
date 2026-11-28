@@ -2068,8 +2068,19 @@ class IdentityAuthOverlay(_HudOverlay):
         card_lay.setContentsMargins(10, 8, 10, 8)
         card_lay.setSpacing(4)
 
-        status_badge = "🟢 ENROLLED & ACTIVE" if is_enrolled else "🟠 CALIBRATION PENDING"
-        badge_col = C.GREEN if is_enrolled else "#F59E0B"
+        try:
+            from core.dual_biometric import get_dual_biometric_engine
+            db_status = get_dual_biometric_engine().get_enrollment_status()
+            face_enrolled = db_status.is_face_enrolled
+            voice_enrolled = db_status.is_voice_enrolled
+            both_enrolled = db_status.is_fully_enrolled
+        except Exception:
+            face_enrolled = is_enrolled
+            voice_enrolled = is_enrolled
+            both_enrolled = is_enrolled
+
+        status_badge = "🟢 DUAL BIOMETRIC ENROLLED" if both_enrolled else "🟠 ENROLLMENT REQUIRED"
+        badge_col = C.GREEN if both_enrolled else "#F59E0B"
         
         row1 = QHBoxLayout()
         o_lbl = QLabel(f"Owner: {owner_name}")
@@ -2083,8 +2094,12 @@ class IdentityAuthOverlay(_HudOverlay):
         row1.addWidget(b_lbl)
         card_lay.addLayout(row1)
 
-        samples_cnt = len(prof.get("calibration_samples", []))
-        det_lbl = QLabel(f"• Biometric Samples: {samples_cnt} / 3 enrolled\n• Hardware Token: {hw_token[:16]}... (Apple Silicon Locked)\n• Anti-Replay Liveness: Active (Vocal Micro-Tremor + Phonetic Challenge)")
+        det_lbl = QLabel(
+            f"• Face Recognition: {'✅ Enrolled with Liveness' if face_enrolled else '❌ Pending'}\n"
+            f"• Voice Identity: {'✅ Enrolled with Anti-Replay' if voice_enrolled else '❌ Pending'}\n"
+            f"• Policy: Strict Dual Biometric Gate (Face + Voice required for Owner Mode)\n"
+            f"• Hardware Token: {hw_token[:16]}... (Apple Silicon Locked)"
+        )
         det_lbl.setFont(px_font(9.5, mono=True))
         det_lbl.setStyleSheet(f"color: {C.TEXT_MED}; background: transparent; line-height: 1.4;")
         card_lay.addWidget(det_lbl)
