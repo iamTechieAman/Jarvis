@@ -2333,17 +2333,23 @@ class IdentityAuthOverlay(_HudOverlay):
             both_enrolled = is_enrolled
 
         from core.owner_session import get_owner_session
+        from core.permissions import is_local_operator_mode_enabled
         osm = get_owner_session()
-        if not both_enrolled:
-            status_badge = "🟠 ENROLLMENT REQUIRED"
-            badge_col = "#F59E0B"
-        elif osm.is_owner_session_active():
+        is_local_op = is_local_operator_mode_enabled()
+
+        if osm.is_owner_session_active():
             if curr_speaker != "OWNER":
                 status_badge = "⚪ CURRENT TURN: UNKNOWN SPEAKER (Owner Re-Verification Required)"
                 badge_col = C.ACC
             else:
                 status_badge = "🟢 OWNER VERIFIED"
                 badge_col = C.GREEN
+        elif is_local_op:
+            status_badge = "⚪ LOCAL OPERATOR — BIOMETRIC AUTHENTICATION TEMPORARILY DISABLED"
+            badge_col = C.PRI
+        elif not both_enrolled:
+            status_badge = "🟠 ENROLLMENT REQUIRED"
+            badge_col = "#F59E0B"
         else:
             status_badge = "⚪ STANDBY (Dual Biometrics Enrolled)"
             badge_col = C.PRI
@@ -2355,12 +2361,13 @@ class IdentityAuthOverlay(_HudOverlay):
         row1.addWidget(o_lbl)
         row1.addStretch()
         self._status_badge_lbl = QLabel(status_badge)
-        self._status_badge_lbl.setFont(px_font(10, QFont.Weight.Bold, mono=True))
+        self._status_badge_lbl.setFont(px_font(9.5, QFont.Weight.Bold, mono=True))
         self._status_badge_lbl.setStyleSheet(f"color: {badge_col}; background: transparent;")
         row1.addWidget(self._status_badge_lbl)
         card_lay.addLayout(row1)
 
         self._det_lbl = QLabel(
+            f"• Mode: {'🛡️ Temporary Local Operator (Standard commands active · High-risk guarded)' if (is_local_op and not osm.is_owner_session_active()) else 'Standard Dual Biometric Gate'}\n"
             f"• Face Recognition: {'✅ Enrolled with Liveness' if face_enrolled else '❌ Pending'}\n"
             f"• Voice Identity: {'✅ Enrolled with Anti-Replay (32-Dim)' if voice_enrolled else '❌ Pending'}\n"
             f"• Liveness Status: {'✅ Verified Active' if (face_enrolled and osm.is_owner_session_active()) else '⚪ Standby'}\n"
@@ -2403,11 +2410,12 @@ class IdentityAuthOverlay(_HudOverlay):
         s_row.addWidget(self._diag_lbl)
         sess_lay.addLayout(s_row)
 
-        rule_desc = (
-            "Security Policy: Dynamic Owner Recognition · Full Access Granted"
-            if curr_speaker == "OWNER"
-            else "Security Policy: Guest Scoped Sandbox · Memory & Elevated Tools Shielded"
-        )
+        if curr_speaker == "OWNER":
+            rule_desc = "Security Policy: Dynamic Owner Recognition · Full Access Granted"
+        elif is_local_op:
+            rule_desc = "Security Policy: Local Operator Mode · Standard Commands Active · High-Risk Actions Guarded"
+        else:
+            rule_desc = "Security Policy: Guest Scoped Sandbox · Memory & Elevated Tools Shielded"
         r_lbl = QLabel(rule_desc)
         r_lbl.setFont(px_font(9))
         r_lbl.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")

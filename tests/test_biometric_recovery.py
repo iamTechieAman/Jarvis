@@ -26,6 +26,7 @@ from core import voice_verifier, identity_engine
 class TestBiometricRecovery(unittest.TestCase):
 
     def setUp(self):
+        os.environ["JARVIS_TEST_MACOS_AUTH"] = "ALLOW"
         self._auth_file = Path(__file__).resolve().parent.parent / "memory" / "owner_auth.json"
         self._auth_backup = self._auth_file.read_bytes() if self._auth_file.is_file() else None
         self.ceremony = BiometricRecoveryCeremony(owner_name="Aman Kumar")
@@ -33,6 +34,7 @@ class TestBiometricRecovery(unittest.TestCase):
         self.osm.end_session()
 
     def tearDown(self):
+        os.environ.pop("JARVIS_TEST_MACOS_AUTH", None)
         if self._auth_backup is not None and self._auth_file is not None:
             self._auth_file.write_bytes(self._auth_backup)
             self.osm._load_credentials()

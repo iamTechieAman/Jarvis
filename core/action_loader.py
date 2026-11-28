@@ -171,7 +171,7 @@ class ActionRegistry:
         try:
             from core.permissions import check_permission, ACTION_SECURITY_TIERS, SecurityTier
             tier = ACTION_SECURITY_TIERS.get(name, SecurityTier.OWNER_ONLY)
-            allowed, reason = check_permission(tier, name)
+            allowed, reason = check_permission(tier, name, parameters=parameters)
             if not allowed:
                 self._logger(f"[SECURITY] Action '{name}' blocked: {reason}")
                 return f"Sorry, this operation requires owner authorization: {reason}"

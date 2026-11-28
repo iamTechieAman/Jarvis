@@ -37,14 +37,145 @@ PERM_AUDIT_LOG = MEMORY_DIR / "permission_audit.jsonl"
 # ── Role Definitions ─────────────────────────────────────────────────────────
 class UserRole(str, Enum):
     OWNER             = "OWNER"
+    LOCAL_OPERATOR    = "LOCAL_OPERATOR"
     AUTHORIZED_PERSON = "AUTHORIZED_PERSON"
     TEMPORARY_GUEST   = "TEMPORARY_GUEST"
     UNKNOWN           = "UNKNOWN"
 
 ROLE_OWNER             = UserRole.OWNER.value
+ROLE_LOCAL_OPERATOR    = UserRole.LOCAL_OPERATOR.value
 ROLE_AUTHORIZED_PERSON = UserRole.AUTHORIZED_PERSON.value
 ROLE_TEMPORARY_GUEST   = UserRole.TEMPORARY_GUEST.value
 ROLE_UNKNOWN           = UserRole.UNKNOWN.value
+
+# ── Request Origin Classification ─────────────────────────────────────────────
+class RequestOrigin(str, Enum):
+    LOCAL_DESKTOP_GUI = "LOCAL_DESKTOP_GUI"
+    LOCAL_MICROPHONE  = "LOCAL_MICROPHONE"
+    REMOTE_HTTP       = "REMOTE_HTTP"
+    ANDROID_GATEWAY   = "ANDROID_GATEWAY"
+    TELEGRAM_REMOTE   = "TELEGRAM_REMOTE"
+    NETWORK_CLIENT    = "NETWORK_CLIENT"
+    UNKNOWN           = "UNKNOWN"
+
+ORIGIN_LOCAL_DESKTOP_GUI = RequestOrigin.LOCAL_DESKTOP_GUI.value
+ORIGIN_LOCAL_MICROPHONE  = RequestOrigin.LOCAL_MICROPHONE.value
+ORIGIN_REMOTE_HTTP       = RequestOrigin.REMOTE_HTTP.value
+ORIGIN_ANDROID_GATEWAY   = RequestOrigin.ANDROID_GATEWAY.value
+ORIGIN_TELEGRAM_REMOTE   = RequestOrigin.TELEGRAM_REMOTE.value
+ORIGIN_NETWORK_CLIENT    = RequestOrigin.NETWORK_CLIENT.value
+ORIGIN_UNKNOWN           = RequestOrigin.UNKNOWN.value
+
+_origin_context: contextvars.ContextVar[RequestOrigin] = contextvars.ContextVar(
+    "request_origin", default=RequestOrigin.UNKNOWN
+)
+_current_origin: RequestOrigin = RequestOrigin.UNKNOWN
+
+
+def set_request_origin(origin: RequestOrigin | str) -> None:
+    """Sets the request origin context for current turn / task."""
+    global _current_origin
+    target_origin = RequestOrigin.UNKNOWN
+    if isinstance(origin, str):
+        val = origin.upper()
+        for o in RequestOrigin:
+            if o.value == val or o.name == val:
+                target_origin = o
+                break
+    elif isinstance(origin, RequestOrigin):
+        target_origin = origin
+
+    _current_origin = target_origin
+    try:
+        _origin_context.set(target_origin)
+    except Exception:
+        pass
+
+
+def get_request_origin() -> RequestOrigin:
+    """Returns active RequestOrigin for current turn / coroutine."""
+    try:
+        return _origin_context.get()
+    except Exception:
+        return _current_origin
+
+
+@contextlib.contextmanager
+def origin_scope(origin: RequestOrigin | str):
+    """Context manager scoping request origin to a specific execution block."""
+    target_origin = RequestOrigin.UNKNOWN
+    if isinstance(origin, str):
+        val = origin.upper()
+        for o in RequestOrigin:
+            if o.value == val or o.name == val:
+                target_origin = o
+                break
+    elif isinstance(origin, RequestOrigin):
+        target_origin = origin
+
+    token = _origin_context.set(target_origin)
+    try:
+        yield
+    finally:
+        _origin_context.reset(token)
+
+
+# ── Temporary Local Operator Mode ─────────────────────────────────────────────
+OPERATOR_CONFIG_FILE = BASE_DIR / "config" / "operator_mode.json"
+_local_operator_mode_override: Optional[bool] = None
+
+
+def is_local_operator_mode_enabled() -> bool:
+    """Returns True if Temporary Local Operator Mode is active.
+    Default is True while biometric authentication is unverified / in repair.
+    """
+    global _local_operator_mode_override
+    if _local_operator_mode_override is not None:
+        return _local_operator_mode_override
+    try:
+        if OPERATOR_CONFIG_FILE.is_file():
+            data = json.loads(OPERATOR_CONFIG_FILE.read_text(encoding="utf-8"))
+            return bool(data.get("temporary_local_operator_mode", True))
+    except Exception:
+        pass
+    return True
+
+
+def set_local_operator_mode(enabled: bool) -> None:
+    """Enables or disables Temporary Local Operator Mode."""
+    global _local_operator_mode_override
+    _local_operator_mode_override = bool(enabled)
+    try:
+        OPERATOR_CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        OPERATOR_CONFIG_FILE.write_text(
+            json.dumps({"temporary_local_operator_mode": bool(enabled), "updated_at": time.time()}, indent=2),
+            encoding="utf-8"
+        )
+    except Exception:
+        pass
+
+
+# High-Risk / Irreversible Actions requiring explicit per-operation confirmation in Local Operator Mode
+DESTRUCTIVE_HIGH_RISK_ACTIONS: set[str] = {
+    "delete_file", "rm", "file_delete", "clean_disk",
+    "send_message", "whatsapp_send", "whatsapp_automation", "phone_caller", "telegram_remote",
+    "ai_trading", "travel_booking_confirm",
+    "set_api_key", "privacy_lock", "owner_auth", "user_manager", "change_pin",
+    "shell_exec", "terminal_exec",
+    "package_install", "remote_control",
+}
+
+
+def _is_destructive_request(action_name: str, parameters: Optional[dict] = None) -> bool:
+    if action_name in DESTRUCTIVE_HIGH_RISK_ACTIONS:
+        return True
+    if parameters:
+        p_act = str(parameters.get("action", "")).lower()
+        if p_act in ("delete", "remove", "wipe", "format", "kill", "purge_all", "destroy"):
+            return True
+        if parameters.get("delete") is True or parameters.get("destructive") is True:
+            return True
+    return False
 
 # ── Action Security Classification ───────────────────────────────────────────
 class SecurityTier(str, Enum):
@@ -70,11 +201,17 @@ def set_current_speaker(role: UserRole | str) -> None:
     global _current_speaker
     target_role = UserRole.UNKNOWN
     if isinstance(role, str):
-        val = role.upper()
-        for r in UserRole:
-            if r.value == val or r.name == val:
-                target_role = r
-                break
+        val = role.strip().upper()
+        if val in ("OWNER",):
+            target_role = UserRole.OWNER
+        elif val in ("LOCAL_OPERATOR", "OPERATOR"):
+            target_role = UserRole.LOCAL_OPERATOR
+        elif val in ("AUTHORIZED_PERSON", "TRUSTED_PERSON"):
+            target_role = UserRole.AUTHORIZED_PERSON
+        elif val in ("GUEST", "TEMPORARY_GUEST"):
+            target_role = UserRole.TEMPORARY_GUEST
+        else:
+            target_role = UserRole.UNKNOWN
     elif isinstance(role, UserRole):
         target_role = role
 
@@ -388,6 +525,24 @@ def check_permission(
         tier_str = ACTION_SECURITY_LEVELS.get(action_name, SECURITY_AUTHORIZED)
 
     active_role = get_current_speaker_role()
+    active_origin = get_request_origin()
+
+    is_local_origin = active_origin in (RequestOrigin.LOCAL_DESKTOP_GUI, RequestOrigin.LOCAL_MICROPHONE)
+    is_remote_origin = active_origin in (RequestOrigin.REMOTE_HTTP, RequestOrigin.ANDROID_GATEWAY, RequestOrigin.TELEGRAM_REMOTE, RequestOrigin.NETWORK_CLIENT)
+
+    if speaker_auth_state is not None:
+        norm_auth = str(speaker_auth_state).strip().upper()
+        if norm_auth in ("GUEST", "TEMPORARY_GUEST"):
+            speaker_auth_state = "TEMPORARY_GUEST"
+        elif norm_auth in ("OWNER", "OWNER_AUTHENTICATED"):
+            speaker_auth_state = "OWNER_AUTHENTICATED"
+        elif norm_auth in ("LOCAL_OPERATOR", "OPERATOR"):
+            speaker_auth_state = "LOCAL_OPERATOR"
+
+    # Remote clients are strictly forbidden from inheriting or claiming LOCAL_OPERATOR
+    if (active_role == UserRole.LOCAL_OPERATOR or speaker_auth_state == "LOCAL_OPERATOR") and is_remote_origin:
+        _log_audit("CHECK_PERM", speaker_name, action_name, False, "Remote client denied Local Operator privileges")
+        return False, "Remote requests are not authorized for Local Operator mode."
 
     if speaker_auth_state is None:
         try:
@@ -408,12 +563,21 @@ def check_permission(
                     speaker_auth_state = "UNKNOWN"
             except Exception:
                 speaker_auth_state = "UNKNOWN"
+        elif active_role == UserRole.LOCAL_OPERATOR:
+            speaker_auth_state = "LOCAL_OPERATOR"
         elif active_role == UserRole.AUTHORIZED_PERSON:
             speaker_auth_state = "TRUSTED_PERSON"
         elif active_role == UserRole.TEMPORARY_GUEST:
             speaker_auth_state = "TEMPORARY_GUEST"
         else:
             speaker_auth_state = "UNKNOWN"
+
+    # In Local Operator Mode: only explicit LOCAL_OPERATOR role or unauthenticated local origin gets LOCAL_OPERATOR
+    if (speaker_auth_state != "OWNER_AUTHENTICATED"
+            and active_role == UserRole.LOCAL_OPERATOR
+            and is_local_operator_mode_enabled()
+            and not is_remote_origin):
+        speaker_auth_state = "LOCAL_OPERATOR"
 
     # 1. OWNER has full access to PUBLIC, AUTHORIZED, and OWNER_ONLY
     if speaker_auth_state == "OWNER_AUTHENTICATED":
@@ -434,6 +598,23 @@ def check_permission(
     if tier_str == SECURITY_PUBLIC:
         _log_audit("CHECK_PERM", speaker_name, action_name, True, "Public tool granted")
         return True, "Public capability."
+
+    # 3. Temporary Local Operator Mode (Bypasses biometrics for standard local desktop actions, guards high risk)
+    if speaker_auth_state == "LOCAL_OPERATOR":
+        if is_remote_origin:
+            _log_audit("CHECK_PERM", speaker_name, action_name, False, "Remote client denied Local Operator privileges")
+            return False, "Remote requests are not authorized for Local Operator mode."
+
+        if _is_destructive_request(action_name, parameters):
+            if parameters and (parameters.get("__operator_confirmed__") is True or
+                               parameters.get("confirmed") in (True, "yes", "true", "CONFIRMED", "confirm")):
+                _log_audit("CHECK_PERM", speaker_name, action_name, True, "Local Operator confirmed high-risk action")
+                return True, "Local Operator confirmed high-risk action."
+            _log_audit("CHECK_PERM", speaker_name, action_name, False, "High-risk action blocked in Local Operator mode without explicit confirmation")
+            return False, f"Operation '{action_name}' is high-risk. In Local Operator Mode, explicit per-action confirmation is required."
+
+        _log_audit("CHECK_PERM", speaker_name, action_name, True, "Local Operator granted standard desktop action")
+        return True, "Local Operator authorized."
 
     # 3. Authorized Users check
     if speaker_auth_state == "TRUSTED_PERSON":

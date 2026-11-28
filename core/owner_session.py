@@ -423,15 +423,38 @@ get_session_manager = get_owner_session
 
 def get_active_session_context() -> Dict[str, Any]:
     """Generates immutable signed context dictionary propagated to all tools and plugins."""
-    from core.permissions import get_current_speaker
+    from core.permissions import (
+        get_current_speaker,
+        is_local_operator_mode_enabled,
+        get_request_origin,
+        RequestOrigin
+    )
     sm = get_owner_session()
     is_active = sm.is_owner_session_active()
+    active_origin = get_request_origin()
+    is_local_origin = active_origin in (RequestOrigin.LOCAL_DESKTOP_GUI, RequestOrigin.LOCAL_MICROPHONE, RequestOrigin.UNKNOWN)
+    is_remote_origin = active_origin in (RequestOrigin.REMOTE_HTTP, RequestOrigin.ANDROID_GATEWAY, RequestOrigin.TELEGRAM_REMOTE, RequestOrigin.NETWORK_CLIENT)
+    is_local_op = is_local_operator_mode_enabled() and is_local_origin and not is_remote_origin
+
+    if is_active:
+        tier = "OWNER_UNRESTRICTED"
+        status_lbl = "OWNER VERIFIED"
+    elif is_local_op:
+        tier = "LOCAL_OPERATOR"
+        status_lbl = "LOCAL OPERATOR — BIOMETRIC AUTHENTICATION TEMPORARILY DISABLED"
+    else:
+        tier = "STANDARD_GUEST"
+        status_lbl = "STANDBY"
+
     return {
         "speaker": get_current_speaker(),
         "owner_authenticated": is_active,
         "owner_name": sm.owner_name,
         "session_active": is_active,
+        "is_local_operator": is_local_op,
+        "operator_mode": "TEMPORARY_LOCAL_OPERATOR_MODE" if is_local_op else "STANDARD",
+        "status_label": status_lbl,
         "remaining_seconds": sm.remaining_seconds(),
-        "security_tier": "OWNER_UNRESTRICTED" if is_active else "STANDARD_GUEST",
-        "auth_method": sm.current_auth_method or "voice_biometrics"
+        "security_tier": tier,
+        "auth_method": sm.current_auth_method or ("local_operator" if is_local_op else "voice_biometrics")
     }

@@ -49,6 +49,7 @@ desktop.ini
 
 # ── Runtime output ────────────────────────────────────────────────────────────
 *.log
+*.zip
 logs/
 downloads/
 screenshots/

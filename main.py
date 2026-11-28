@@ -1353,12 +1353,21 @@ class JarvisLive:
         if not text:
             return
         try:
-            from core.permissions import set_current_speaker, UserRole
+            from core.permissions import (
+                set_current_speaker,
+                UserRole,
+                set_request_origin,
+                RequestOrigin,
+                is_local_operator_mode_enabled,
+            )
             from core.owner_session import get_owner_session
+            set_request_origin(RequestOrigin.LOCAL_DESKTOP_GUI)
             owner_sess = get_owner_session()
             if owner_sess.is_owner_session_active():
                 owner_sess.touch()
                 set_current_speaker(UserRole.OWNER)
+            elif is_local_operator_mode_enabled():
+                set_current_speaker(UserRole.LOCAL_OPERATOR)
             else:
                 set_current_speaker(UserRole.TEMPORARY_GUEST)
         except Exception:
@@ -2202,23 +2211,31 @@ class JarvisLive:
                                 pass
                             match, score, _ = voice_verifier.verify_speaker(full_speech, SEND_SAMPLE_RATE)
                             try:
-                                from core.permissions import set_current_speaker, UserRole
+                                from core.permissions import (
+                                    set_current_speaker,
+                                    UserRole,
+                                    set_request_origin,
+                                    RequestOrigin,
+                                    is_local_operator_mode_enabled,
+                                )
                                 from core.owner_session import get_owner_session
+                                set_request_origin(RequestOrigin.LOCAL_MICROPHONE)
                                 owner_sess = get_owner_session()
                                 if match and score >= 0.78:
                                     owner_sess.authenticate_owner("dual_biometric", confidence=score)
                                     set_current_speaker(UserRole.OWNER)
-                                elif voice_verifier.is_voice_match_enabled():
-                                    # Voice match is enrolled and active, but this turn did NOT match the owner
-                                    set_current_speaker(UserRole.TEMPORARY_GUEST)
-                                elif owner_sess.is_owner_session_active():
+                                elif owner_sess and owner_sess.is_owner_session_active():
                                     owner_sess.touch()
                                     set_current_speaker(UserRole.OWNER)
+                                elif is_local_operator_mode_enabled():
+                                    set_current_speaker(UserRole.LOCAL_OPERATOR)
+                                elif voice_verifier.is_voice_match_enabled():
+                                    set_current_speaker(UserRole.TEMPORARY_GUEST)
                                 else:
                                     set_current_speaker(UserRole.TEMPORARY_GUEST)
                             except Exception:
                                 pass
-                            if not match and score < 0.35 and not (owner_sess and owner_sess.is_owner_session_active()):
+                            if not match and score < 0.35 and not (owner_sess and owner_sess.is_owner_session_active()) and not is_local_operator_mode_enabled():
                                 return
                 except Exception:
                     pass
@@ -3027,8 +3044,9 @@ class JarvisLive:
                 if not text:
                     continue
                 try:
-                    from core.permissions import set_current_speaker, UserRole
+                    from core.permissions import set_current_speaker, UserRole, set_request_origin, RequestOrigin
                     from core.owner_session import get_owner_session
+                    set_request_origin(RequestOrigin.REMOTE_HTTP)
                     owner_sess = get_owner_session()
                     if owner_sess.is_owner_session_active():
                         owner_sess.touch()

@@ -131,7 +131,7 @@ class PluginRegistry:
         try:
             from core.permissions import check_permission, SecurityTier
             # Plugins default to AUTHORIZED tier
-            allowed, reason = check_permission(SecurityTier.AUTHORIZED, f"plugin_{name}")
+            allowed, reason = check_permission(SecurityTier.AUTHORIZED, f"plugin_{name}", parameters=parameters)
             if not allowed:
                 self._logger(f"[SECURITY] Plugin '{name}' blocked: {reason}")
                 return f"Sorry, this plugin requires authorization: {reason}"
