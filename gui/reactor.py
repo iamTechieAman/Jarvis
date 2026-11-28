@@ -15,7 +15,7 @@ import math
 import numpy as np
 
 from PyQt6.QtCore import QPointF, QRectF, Qt
-from PyQt6.QtGui import QBrush, QColor, QPainter, QRadialGradient
+from PyQt6.QtGui import QBrush, QColor, QPainter, QPen, QRadialGradient
 
 from gui.theme import C
 
@@ -120,15 +120,41 @@ class Reactor3D:
         p.save()
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
 
-        # ── 1. Soft Ambient Starlight Glow (Subtle Pure Monochrome Core) ──────
-        glow_r = r * 1.15 * (1.0 + 0.08 * amp)
+        # ── 1. Soft Ambient Holographic Energy Rings & Core Glow ─────────────
+        # Multiple concentric holographic rotating rings inspired by the Iron Man Arc Reactor
+        glow_r = r * 1.18 * (1.0 + 0.09 * amp)
         g = QRadialGradient(QPointF(cx, cy), glow_r)
-        g.setColorAt(0.00, _with_alpha(white, 0.05 + 0.04 * amp))
-        g.setColorAt(0.40, _with_alpha(white, 0.015))
-        g.setColorAt(1.00, _with_alpha(white, 0.0))
+        g.setColorAt(0.00, _with_alpha(white, 0.08 + 0.06 * amp))
+        g.setColorAt(0.35, _with_alpha(main, 0.04 + 0.03 * amp))
+        g.setColorAt(0.70, _with_alpha(main, 0.015))
+        g.setColorAt(1.00, _with_alpha(main, 0.0))
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QBrush(g))
         p.drawEllipse(QPointF(cx, cy), glow_r, glow_r)
+
+        # Draw 3 Concentric Holographic Arc Rings (Clockwise & Counter-Clockwise)
+        ring_col = _with_alpha(main, 0.22 + 0.25 * amp)
+        acc_ring_col = _with_alpha(acc, 0.35 + 0.40 * amp)
+        
+        # Outer Ring with segmented technical ticks
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(ring_col, 1.2))
+        p.drawEllipse(QPointF(cx, cy), r * 1.10, r * 1.10)
+        
+        # Mid Rotating Tech Arcs (Yaw-synced)
+        p.setPen(QPen(acc_ring_col, 1.6))
+        arc_box = QRectF(cx - r * 1.04, cy - r * 1.04, r * 2.08, r * 2.08)
+        rot_deg = int((spin * 45.0) % 360.0)
+        p.drawArc(arc_box, int(rot_deg * 16), int(75 * 16))
+        p.drawArc(arc_box, int((rot_deg + 180) * 16), int(75 * 16))
+
+        # Inner Fast Counter-Rotating Arc
+        inner_box = QRectF(cx - r * 0.96, cy - r * 0.96, r * 1.92, r * 1.92)
+        rev_deg = int((-spin * 70.0) % 360.0)
+        p.setPen(QPen(_with_alpha(white, 0.30 + 0.25 * amp), 1.0))
+        p.drawArc(inner_box, int(rev_deg * 16), int(50 * 16))
+        p.drawArc(inner_box, int((rev_deg + 120) * 16), int(50 * 16))
+        p.drawArc(inner_box, int((rev_deg + 240) * 16), int(50 * 16))
 
         # ── 2. Fluid Harmonic Displacement of Points (Audio Reactivity) ───────
         # Elegant organic breathing wave when idle

@@ -591,7 +591,29 @@ class HudCanvas(QWidget):
             p.setPen(QPen(col))
             p.drawText(QRectF(0, txt_y, W, 24), Qt.AlignmentFlag.AlignCenter, txt)
 
-            # Clean and pristine: sphere + state caption only, zero clutter
+            # ── Real-Time Voice Waveform Spectrum (Live Audio Data Reactive) ───────
+            wy = txt_y + 36.0
+            N = 42
+            span = min(W * 0.50, 360.0)
+            bw = span / N
+            amp = self._amp_disp
+            mid = (N - 1) / 2.0
+            wx0 = cx - span / 2.0
+            for i in range(N):
+                if self.muted:
+                    hgt, c = 1.5, qcol(C.MUTED_C)
+                else:
+                    env = (1.0 - abs(i - mid) / mid) ** 0.65
+                    shimmer = 0.60 + 0.40 * math.sin(self._tick * 0.22 + i * 0.8)
+                    idle = 1.8 + 1.2 * math.sin(self._tick * 0.10 + i * 0.5)
+                    hgt = max(1.5, min(22.0, idle + amp * 26.0 * env * shimmer))
+                    c = (blend(col, 0.40 + 0.60 * env) if amp > 0.04
+                         else blend(C.PRI, 0.25 + 0.35 * env))
+                x = wx0 + i * bw
+                w = max(1.5, bw - 2.0)
+                p.fillRect(QRectF(x, wy - hgt, w, hgt), c)
+                p.fillRect(QRectF(x, wy + 1.5, w, hgt * 0.45), blend(c, 0.25))
+
             p.end()
             return
 
