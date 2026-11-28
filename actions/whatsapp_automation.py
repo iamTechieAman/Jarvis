@@ -79,6 +79,15 @@ def whatsapp_automation(parameters: dict, player=None, session_memory=None) -> s
     confirm_code = params.get("confirm_id") or params.get("draft_id") or ""
     operation_id = params.get("operation_id") or params.get("idempotency_key") or ""
 
+    # Detect implicit file send intent if user phrased request as "send this file" without explicit path argument
+    has_file_intent = any(
+        phrase in (message_text or "").lower()
+        for phrase in ("file bhej", "ye file", "yeh file", "send this file", "send the file", "document bhej", "send attachment", "attachment bhej")
+    )
+    if has_file_intent and not file_path:
+        file_path = "latest"
+        caption = ""
+
     contacts = _load_contacts()
     gw = companion_gateway.get_companion_gateway()
 

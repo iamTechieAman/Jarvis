@@ -406,6 +406,40 @@ def open_app(parameters=None, response=None, player=None,
     if not spoken:
         return outcome.failed("open_app", "no application name was given")
 
+    # ── File or Document Opening Support ──────────────────────────────────────
+    file_candidate = ((parameters or {}).get("file_path") or (parameters or {}).get("file") or "").strip()
+    if not file_candidate and (os.path.exists(spoken) or any(spoken.lower().endswith(ext) for ext in (".pdf", ".png", ".jpg", ".jpeg", ".txt", ".docx", ".xlsx", ".csv", ".json", ".md"))):
+        file_candidate = spoken
+
+    if file_candidate:
+        resolved_path = None
+        if os.path.exists(file_candidate):
+            resolved_path = Path(file_candidate).resolve()
+        else:
+            try:
+                from core.file_tracker import get_file_tracker
+                found = get_file_tracker().find_file(file_candidate)
+                if found and os.path.exists(found[0]["path"]):
+                    resolved_path = Path(found[0]["path"]).resolve()
+            except Exception:
+                pass
+
+        if resolved_path:
+            _log(player, f"JARVIS: Opening file {resolved_path.name}…")
+            try:
+                if _SYSTEM == "Darwin":
+                    app_flag = ["-a", spoken] if spoken.lower() in ("preview", "textedit", "quicktime player") else []
+                    subprocess.Popen(["open", *app_flag, str(resolved_path)])
+                    return outcome.done("open_app", app=spoken or "system_viewer", file=str(resolved_path), verified=True)
+                elif _SYSTEM == "Windows":
+                    os.startfile(str(resolved_path))
+                    return outcome.done("open_app", app=spoken or "system_viewer", file=str(resolved_path), verified=True)
+                else:
+                    subprocess.Popen(["xdg-open", str(resolved_path)])
+                    return outcome.done("open_app", app=spoken or "system_viewer", file=str(resolved_path), verified=True)
+            except Exception as e:
+                print(f"[open_app] Opening file failed: {e}")
+
     if _SYSTEM not in _LAUNCHERS:
         return outcome.failed(
             "open_app", f"this operating system ({_SYSTEM}) is not supported",

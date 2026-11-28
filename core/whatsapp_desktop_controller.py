@@ -520,7 +520,8 @@ class WhatsAppDesktopController:
         """
         # 1. Resolve file path
         resolved_file = None
-        if not file_path or str(file_path).strip().lower() in ("this", "this file", "the file", "latest", "latest file", "yeh file", "file"):
+        norm_fp = str(file_path or "").strip().lower()
+        if not file_path or norm_fp in ("this", "this file", "the file", "latest", "latest file", "yeh file", "ye file", "file", "document", "attachment"):
             try:
                 from core.file_tracker import get_file_tracker
                 latest = get_file_tracker().get_latest_file()
@@ -585,7 +586,7 @@ class WhatsAppDesktopController:
 
         # 4. Attach file via clipboard & keystroke Command+V
         abs_posix = resolved_file.resolve().as_posix()
-        clean_caption = str(caption or "").strip().replace('"', '\\"')
+        clean_caption = str(caption or "").strip().replace("\\", "\\\\").replace('"', '\\"').replace("\r", "").replace("\n", " ")
 
         caption_script = f"""
             delay 0.6
