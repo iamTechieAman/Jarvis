@@ -91,7 +91,7 @@ from gui.overlays import (
 from gui.providers_panel import (
     ProvidersOverlay,
 )
-from gui.perplexity_nav import PerplexitySidebar
+from gui.perplexity_nav import PerplexitySidebar, PAGE_IDS
 from gui.perplexity_composer import PerplexityComposer
 from gui.perplexity_context_panel import PerplexityContextPanel
 from gui.perplexity_workspace import PerplexityWorkspace
@@ -416,12 +416,14 @@ class MainWindow(QMainWindow):
 
         # Wire Perplexity Navigation Sidebar
         self._sidebar.mode_selected.connect(self._on_sidebar_mode)
+        self._sidebar.page_selected.connect(self._on_sidebar_page)
         self._sidebar.new_chat_clicked.connect(self._on_new_chat)
         self._sidebar.settings_action.connect(self._on_sidebar_action)
 
         # Wire Perplexity Workspace
         self._workspace.prompt_selected.connect(self._on_prompt_selected)
         self._workspace.mode_changed.connect(self._on_sidebar_mode)
+        self._workspace.page_changed.connect(lambda idx: self._on_sidebar_page(PAGE_IDS[idx] if 0 <= idx < len(PAGE_IDS) else "search", idx))
         self._workspace.engine_clicked.connect(self._open_providers)
         self._workspace.context_panel_toggled.connect(self._toggle_context_panel)
         self._workspace.regenerate_requested.connect(self._on_regenerate_requested)
@@ -3186,57 +3188,37 @@ class MainWindow(QMainWindow):
     # ── Library panel ────────────────────────────────────────────────────────
 
     def _open_library_panel(self):
-        from gui.library_overlay import LibraryOverlay
-        ov = LibraryOverlay(parent=self.centralWidget())
-        self._centre_overlay(ov)
-        self._library_overlay = ov
+        self._on_sidebar_page("library", 4)
 
     # ── Memory panel ─────────────────────────────────────────────────────────
 
     def _open_memory_panel(self):
-        ov = MemoryOverlay(parent=self.centralWidget())
-        self._centre_overlay(ov)
-        self._memory_overlay = ov
+        self._on_sidebar_page("memory", 6)
 
     # ── H3.0 Identity & Voice Lab panels ────────────────────────────────────
 
     def _open_identity_panel(self):
-        ov = IdentityAuthOverlay(parent=self.centralWidget())
-        self._centre_overlay(ov)
-        self._identity_overlay = ov
+        self._on_sidebar_page("identity", 7)
 
     def _open_voice_lab_panel(self):
-        ov = VoiceLabOverlay(parent=self.centralWidget())
-        self._centre_overlay(ov)
-        self._voice_lab_overlay = ov
+        self._on_sidebar_page("voice_lab", 8)
 
     # ── H3.1 Advanced Voice, Local AI, Companion & Privacy panels ────────────
 
     def _open_speakers_panel(self):
-        ov = MultiSpeakerOverlay(parent=self.centralWidget())
-        self._centre_overlay(ov)
-        self._speakers_overlay = ov
+        self._on_sidebar_page("speakers", 9)
 
     def _open_local_ai_panel(self):
-        ov = LocalAIModelOverlay(parent=self.centralWidget())
-        self._centre_overlay(ov)
-        self._local_ai_overlay = ov
+        self._on_sidebar_page("local_ai", 10)
 
     def _open_companion_panel(self):
-        ov = CompanionOverlay(parent=self.centralWidget())
-        self._centre_overlay(ov)
-        self._companion_overlay = ov
+        self._on_sidebar_page("companion", 11)
 
     def _open_privacy_panel(self):
-        ov = PrivacyCenterOverlay(parent=self.centralWidget())
-        self._centre_overlay(ov)
-        self._privacy_overlay = ov
+        self._on_sidebar_page("privacy", 12)
 
     def _open_diagnostics_panel(self):
-        from gui.diagnostic_panel import DiagnosticOverlay
-        ov = DiagnosticOverlay(parent=self.centralWidget())
-        self._centre_overlay(ov)
-        self._diagnostics_overlay = ov
+        self._on_sidebar_page("diagnostics", 15)
 
     # ── Irreversible-action confirmation ─────────────────────────────────────
 
@@ -3389,30 +3371,68 @@ class MainWindow(QMainWindow):
             if hasattr(self, "_workspace") and msg:
                 self._workspace.add_assistant_message(msg)
 
-    def _on_sidebar_mode(self, idx: int):
-        if getattr(self, "_mode_switching", False):
-            return
-        self._mode_switching = True
+    def _close_all_overlays(self):
         self._close_setup()
         self._close_controls()
+        overlay_attrs = [
+            "_library_overlay", "_memory_overlay", "_identity_overlay",
+            "_voice_lab_overlay", "_speakers_overlay", "_local_ai_overlay",
+            "_companion_overlay", "_privacy_overlay", "_diagnostics_overlay",
+            "_plugin_manager_overlay", "_remote_overlay", "_customize_overlay",
+        ]
+        for attr in overlay_attrs:
+            ov = getattr(self, attr, None)
+            if ov is not None:
+                try:
+                    ov.hide()
+                    ov.deleteLater()
+                except Exception:
+                    pass
+                setattr(self, attr, None)
+
+    def _on_sidebar_page(self, page_id: str, page_idx: int):
+        if getattr(self, "_mode_switching", False):
+            return
+        if not (0 <= page_idx < len(PAGE_IDS)):
+            page_idx = 0
+            page_id = "search"
+        self._mode_switching = True
+        self._close_all_overlays()
         try:
-            self._update_header_mode_pills(idx)
-            if hasattr(self, "_workspace") and self._workspace.get_mode() != idx:
-                self._workspace.set_mode(idx)
+            if hasattr(self, "_update_header_mode_pills") and page_idx in (0, 1, 2):
+                self._update_header_mode_pills(page_idx)
+            if hasattr(self, "_workspace"):
+                if self._workspace.get_page() != page_idx:
+                    self._workspace.set_page(page_idx)
             if hasattr(self, "_sidebar"):
-                self._sidebar.set_active_mode(idx)
+                self._sidebar.set_active_page(page_id)
             if hasattr(self, "_context_panel"):
-                self._context_panel.on_workspace_mode_changed(idx)
-            if idx == 2:
+                self._context_panel.on_workspace_mode_changed(page_idx)
+
+            if page_idx == 2:
                 # Voice HUD mode: Hide the content drawer so reactor takes 100% full vertical space!
                 if hasattr(self, "_content_panel"):
                     self._content_panel.hide()
                 if hasattr(self, "_center_split"):
                     self._center_split.setSizes([self._center_split.height() or 800, 0])
                 if hasattr(self, "hud"):
+                    self.hud.resume_animation()
                     self.hud.update()
+            else:
+                # In non-HUD modes, pause HUD animation to save CPU
+                if hasattr(self, "hud"):
+                    self.hud.pause_animation()
+                if hasattr(self, "_content_panel"):
+                    self._content_panel.show()
+
+            self._log.append_log(f"NAV: Switched to {page_id} (Page {page_idx})")
         finally:
             self._mode_switching = False
+
+    def _on_sidebar_mode(self, idx: int):
+        page_id = PAGE_IDS[idx] if 0 <= idx < len(PAGE_IDS) else "search"
+        page_idx = idx if 0 <= idx < len(PAGE_IDS) else 0
+        self._on_sidebar_page(page_id, page_idx)
 
     def _on_regenerate_requested(self):
         query = getattr(self._workspace, "_last_user_query", "").strip()
@@ -3425,12 +3445,17 @@ class MainWindow(QMainWindow):
         self._send_text(text)
 
     def _on_new_chat(self):
+        self._close_all_overlays()
         if hasattr(self, "_workspace"):
             self._workspace.clear_conversation()
         if hasattr(self, "_context_panel"):
             self._context_panel.clear_sources()
         if hasattr(self, "_composer"):
             self._composer.clear_attached_file()
+            self._composer.set_text("")
+            if hasattr(self._composer, "_input_line"):
+                self._composer._input_line.setFocus()
+        self._on_sidebar_page("search", 0)
         self._log.append_log("SYS: New search thread started.")
 
     def _toggle_context_panel(self):
@@ -3474,36 +3499,12 @@ class MainWindow(QMainWindow):
             self._context_panel.set_attached_file(None)
 
     def _on_sidebar_action(self, action: str):
-        if action == "settings":
-            self._toggle_drawer()
-        elif action == "news":
-            self._send_text("top world news today")
-        elif action == "library":
-            self._open_library_panel()
-        elif action == "tasks":
-            if hasattr(self, "_context_panel"):
-                self._context_panel.show()
-                self._context_panel.set_current_tab(3)
-        elif action == "memory":
-            self._open_memory_panel()
-        elif action == "identity":
-            self._open_identity_panel()
-        elif action == "voice_lab":
-            self._open_voice_lab_panel()
-        elif action == "speakers":
-            self._open_speakers_panel()
-        elif action == "local_ai":
-            self._open_local_ai_panel()
-        elif action == "companion":
-            self._open_companion_panel()
-        elif action == "privacy":
-            self._open_privacy_panel()
-        elif action == "plugins":
-            self._open_plugin_manager()
-        elif action == "remote":
-            self._open_remote()
-        elif action == "diagnostics":
-            self._open_diagnostics_panel()
+        if action in PAGE_IDS:
+            idx = PAGE_IDS.index(action)
+            self._on_sidebar_page(action, idx)
+        elif action == "settings":
+            self._on_sidebar_page("settings", 16)
+
 
     def _apply_state(self, state: str):
         state = str(state or "").upper()

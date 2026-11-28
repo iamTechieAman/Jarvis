@@ -21,6 +21,13 @@ from PyQt6.QtWidgets import (
 from gui.style import DISPLAY_CSS, hud_font, px_font, scroll_css
 from gui.theme import C
 
+PAGE_IDS = [
+    "search", "chat", "hud", "news", "library", "tasks",
+    "memory", "identity", "voice_lab", "speakers", "local_ai",
+    "companion", "privacy", "plugins", "remote", "diagnostics",
+    "settings",
+]
+
 
 class NavItemButton(QPushButton):
     """Sidebar navigation item with active indicator, icon, and optional badge."""
@@ -135,6 +142,7 @@ class PerplexitySidebar(QWidget):
     """Collapsible navigation sidebar."""
 
     mode_selected    = pyqtSignal(int)   # 0: Search, 1: Assistant, 2: Voice HUD
+    page_selected    = pyqtSignal(str, int)  # page_id, page_index
     new_chat_clicked = pyqtSignal()
     settings_action  = pyqtSignal(str)   # action identifier
     collapsed_changed = pyqtSignal(bool)
@@ -146,6 +154,7 @@ class PerplexitySidebar(QWidget):
         super().__init__(parent)
         self._collapsed = False
         self._active_mode = 0
+        self._active_page_id = "search"
 
         self.setFixedWidth(self.EXPANDED_WIDTH)
         self.setStyleSheet(f"""
@@ -195,20 +204,20 @@ class PerplexitySidebar(QWidget):
         # ── Primary Action: New Thread / Search ───────────────────────────
         self._btn_new = NavItemButton("+", "New Thread", is_action=True)
         self._btn_new.setToolTip("Start a new search or conversation  [Cmd+K]")
-        self._btn_new.clicked.connect(self.new_chat_clicked.emit)
+        self._btn_new.clicked.connect(self._on_new_thread_clicked)
         root.addWidget(self._btn_new)
 
         # ── Primary Modes Section ─────────────────────────────────────────
         self._btn_search = NavItemButton("🌐", "AI Search")
-        self._btn_search.clicked.connect(lambda: self._select_mode(0))
+        self._btn_search.clicked.connect(lambda: self._select_page("search"))
         root.addWidget(self._btn_search)
 
         self._btn_chat = NavItemButton("💬", "Assistant")
-        self._btn_chat.clicked.connect(lambda: self._select_mode(1))
+        self._btn_chat.clicked.connect(lambda: self._select_page("chat"))
         root.addWidget(self._btn_chat)
 
         self._btn_hud = NavItemButton("⚛", "Voice HUD")
-        self._btn_hud.clicked.connect(lambda: self._select_mode(2))
+        self._btn_hud.clicked.connect(lambda: self._select_page("hud"))
         root.addWidget(self._btn_hud)
 
         # Subtle separator
@@ -232,51 +241,51 @@ class PerplexitySidebar(QWidget):
         scroll_lay.setSpacing(4)
 
         self._btn_news = NavItemButton("📰", "Discover / News")
-        self._btn_news.clicked.connect(lambda: self.settings_action.emit("news"))
+        self._btn_news.clicked.connect(lambda: self._select_page("news"))
         scroll_lay.addWidget(self._btn_news)
 
         self._btn_library = NavItemButton("📚", "Library")
-        self._btn_library.clicked.connect(lambda: self.settings_action.emit("library"))
+        self._btn_library.clicked.connect(lambda: self._select_page("library"))
         scroll_lay.addWidget(self._btn_library)
 
         self._btn_tasks = NavItemButton("⚡", "Tasks & Routines")
-        self._btn_tasks.clicked.connect(lambda: self.settings_action.emit("tasks"))
+        self._btn_tasks.clicked.connect(lambda: self._select_page("tasks"))
         scroll_lay.addWidget(self._btn_tasks)
 
         self._btn_memory = NavItemButton("🧠", "Memory")
-        self._btn_memory.clicked.connect(lambda: self.settings_action.emit("memory"))
+        self._btn_memory.clicked.connect(lambda: self._select_page("memory"))
         scroll_lay.addWidget(self._btn_memory)
 
         self._btn_identity = NavItemButton("🛡️", "Identity & Auth")
-        self._btn_identity.clicked.connect(lambda: self.settings_action.emit("identity"))
+        self._btn_identity.clicked.connect(lambda: self._select_page("identity"))
         scroll_lay.addWidget(self._btn_identity)
 
         self._btn_voice_lab = NavItemButton("🎙️", "Voice Lab")
-        self._btn_voice_lab.clicked.connect(lambda: self.settings_action.emit("voice_lab"))
+        self._btn_voice_lab.clicked.connect(lambda: self._select_page("voice_lab"))
         scroll_lay.addWidget(self._btn_voice_lab)
 
         self._btn_speakers = NavItemButton("👥", "Multi-Speaker")
-        self._btn_speakers.clicked.connect(lambda: self.settings_action.emit("speakers"))
+        self._btn_speakers.clicked.connect(lambda: self._select_page("speakers"))
         scroll_lay.addWidget(self._btn_speakers)
 
         self._btn_local_ai = NavItemButton("🤖", "Local AI Models")
-        self._btn_local_ai.clicked.connect(lambda: self.settings_action.emit("local_ai"))
+        self._btn_local_ai.clicked.connect(lambda: self._select_page("local_ai"))
         scroll_lay.addWidget(self._btn_local_ai)
 
         self._btn_companion = NavItemButton("📲", "Android Gateway")
-        self._btn_companion.clicked.connect(lambda: self.settings_action.emit("companion"))
+        self._btn_companion.clicked.connect(lambda: self._select_page("companion"))
         scroll_lay.addWidget(self._btn_companion)
 
         self._btn_privacy = NavItemButton("🔒", "Privacy Center")
-        self._btn_privacy.clicked.connect(lambda: self.settings_action.emit("privacy"))
+        self._btn_privacy.clicked.connect(lambda: self._select_page("privacy"))
         scroll_lay.addWidget(self._btn_privacy)
 
         self._btn_plugins = NavItemButton("🧩", "Plugins")
-        self._btn_plugins.clicked.connect(lambda: self.settings_action.emit("plugins"))
+        self._btn_plugins.clicked.connect(lambda: self._select_page("plugins"))
         scroll_lay.addWidget(self._btn_plugins)
 
         self._btn_remote = NavItemButton("📱", "Remote Control")
-        self._btn_remote.clicked.connect(lambda: self.settings_action.emit("remote"))
+        self._btn_remote.clicked.connect(lambda: self._select_page("remote"))
         scroll_lay.addWidget(self._btn_remote)
 
         scroll_lay.addStretch()
@@ -291,13 +300,32 @@ class PerplexitySidebar(QWidget):
         root.addWidget(sep2)
 
         self._btn_diagnostics = NavItemButton("⚡", "System Diagnostics")
-        self._btn_diagnostics.clicked.connect(lambda: self.settings_action.emit("diagnostics"))
+        self._btn_diagnostics.clicked.connect(lambda: self._select_page("diagnostics"))
         root.addWidget(self._btn_diagnostics)
 
         self._btn_settings = NavItemButton("⚙", "Settings")
-        self._btn_settings.clicked.connect(lambda: self.settings_action.emit("settings"))
+        self._btn_settings.clicked.connect(lambda: self._select_page("settings"))
         root.addWidget(self._btn_settings)
 
+        self._nav_map = {
+            "search": (self._btn_search, 0),
+            "chat": (self._btn_chat, 1),
+            "hud": (self._btn_hud, 2),
+            "news": (self._btn_news, 3),
+            "library": (self._btn_library, 4),
+            "tasks": (self._btn_tasks, 5),
+            "memory": (self._btn_memory, 6),
+            "identity": (self._btn_identity, 7),
+            "voice_lab": (self._btn_voice_lab, 8),
+            "speakers": (self._btn_speakers, 9),
+            "local_ai": (self._btn_local_ai, 10),
+            "companion": (self._btn_companion, 11),
+            "privacy": (self._btn_privacy, 12),
+            "plugins": (self._btn_plugins, 13),
+            "remote": (self._btn_remote, 14),
+            "diagnostics": (self._btn_diagnostics, 15),
+            "settings": (self._btn_settings, 16),
+        }
         self._mode_buttons = [self._btn_search, self._btn_chat, self._btn_hud]
         self._nav_buttons = [
             self._btn_new, self._btn_search, self._btn_chat, self._btn_hud,
@@ -306,19 +334,45 @@ class PerplexitySidebar(QWidget):
             self._btn_speakers, self._btn_local_ai, self._btn_companion, self._btn_privacy,
             self._btn_plugins, self._btn_remote, self._btn_diagnostics, self._btn_settings
         ]
-        self._select_mode(0)
+        self._select_page("search")
+
+    def _on_new_thread_clicked(self):
+        self.new_chat_clicked.emit()
+        self._select_page("search")
+
+    def _select_page(self, page_id: str):
+        if page_id not in self._nav_map:
+            return
+        btn, idx = self._nav_map[page_id]
+        self._active_page_id = page_id
+        if idx in (0, 1, 2):
+            self._active_mode = idx
+
+        for pid, (b, _) in self._nav_map.items():
+            b.set_active(pid == page_id)
+
+        self.page_selected.emit(page_id, idx)
+        if idx in (0, 1, 2):
+            self.mode_selected.emit(idx)
+        self.settings_action.emit(page_id)
 
     def _select_mode(self, idx: int):
-        self._active_mode = idx
-        for i, btn in enumerate(self._mode_buttons):
-            btn.set_active(i == idx)
-        self.mode_selected.emit(idx)
+        id_map = {0: "search", 1: "chat", 2: "hud"}
+        self._select_page(id_map.get(idx, "search"))
+
+    def set_active_page(self, page_id: str):
+        if page_id not in self._nav_map:
+            return
+        self._active_page_id = page_id
+        _, idx = self._nav_map[page_id]
+        if idx in (0, 1, 2):
+            self._active_mode = idx
+        for pid, (b, _) in self._nav_map.items():
+            b.set_active(pid == page_id)
 
     def set_active_mode(self, idx: int):
-        if 0 <= idx < len(self._mode_buttons):
-            self._active_mode = idx
-            for i, btn in enumerate(self._mode_buttons):
-                btn.set_active(i == idx)
+        id_map = {0: "search", 1: "chat", 2: "hud"}
+        self.set_active_page(id_map.get(idx, "search"))
 
     def toggle_collapse(self):
         self.set_collapsed(not self._collapsed)

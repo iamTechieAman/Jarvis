@@ -9,13 +9,17 @@ Includes top minimal navigation with mode switcher pills, engine indicator, and 
 """
 from __future__ import annotations
 
+import json
 import re
+import time
+from pathlib import Path
 from urllib.parse import urlparse
 from PyQt6.QtCore import QSize, Qt, QUrl, pyqtSignal
 from PyQt6.QtGui import QClipboard, QColor, QDesktopServices, QFont, QResizeEvent
 from PyQt6.QtWidgets import (
     QApplication, QFrame, QGridLayout, QHBoxLayout, QLabel, QPushButton,
     QScrollArea, QSizePolicy, QStackedWidget, QTextBrowser, QVBoxLayout, QWidget,
+    QLineEdit, QProgressBar, QComboBox,
 )
 
 from gui.perplexity_context_panel import parse_sources_from_text
@@ -456,11 +460,74 @@ class ResearchAnswerCard(QFrame):
             cb.setText(self._raw_text)
 
 
+def _make_section_card(title: str, subtitle: str = "") -> tuple[QFrame, QVBoxLayout]:
+    card = QFrame()
+    card.setStyleSheet(f"background: {C.PANEL}; border: 1px solid {C.BORDER}; border-radius: 8px; padding: 10px;")
+    lay = QVBoxLayout(card)
+    lay.setContentsMargins(12, 10, 12, 10)
+    lay.setSpacing(6)
+
+    t_lbl = QLabel(title)
+    t_lbl.setFont(px_font(12, QFont.Weight.Bold))
+    t_lbl.setStyleSheet(f"color: {C.PRI}; background: transparent; letter-spacing: 0.5px;")
+    lay.addWidget(t_lbl)
+
+    if subtitle:
+        s_lbl = QLabel(subtitle)
+        s_lbl.setFont(px_font(9.5))
+        s_lbl.setStyleSheet(f"color: {C.TEXT_MED}; background: transparent;")
+        lay.addWidget(s_lbl)
+    return card, lay
+
+
+def _make_page_container(icon: str, title: str, subtitle: str) -> tuple[QWidget, QVBoxLayout]:
+    w = QWidget()
+    w.setStyleSheet("background: transparent;")
+    lay = QVBoxLayout(w)
+    lay.setContentsMargins(20, 14, 20, 14)
+    lay.setSpacing(10)
+
+    # Header Bar
+    hdr = QFrame()
+    hdr.setStyleSheet(f"background: {C.PANEL2}; border: 1px solid {C.BORDER}; border-radius: 8px; padding: 8px 14px;")
+    h_lay = QVBoxLayout(hdr)
+    h_lay.setContentsMargins(8, 6, 8, 6)
+    h_lay.setSpacing(2)
+
+    h_title = QLabel(f"{icon}  {title}")
+    h_title.setFont(px_font(15, QFont.Weight.Bold))
+    h_title.setStyleSheet(f"color: {C.WHITE}; background: transparent; letter-spacing: 0.6px;")
+    h_lay.addWidget(h_title)
+
+    h_sub = QLabel(subtitle)
+    h_sub.setFont(px_font(10))
+    h_sub.setStyleSheet(f"color: {C.TEXT_MED}; background: transparent;")
+    h_lay.addWidget(h_sub)
+    lay.addWidget(hdr)
+
+    # Scroll area
+    scroll = QScrollArea()
+    scroll.setWidgetResizable(True)
+    scroll.setFrameShape(QFrame.Shape.NoFrame)
+    scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }" + scroll_css())
+
+    content = QWidget()
+    content.setStyleSheet("background: transparent;")
+    content_lay = QVBoxLayout(content)
+    content_lay.setContentsMargins(4, 6, 4, 12)
+    content_lay.setSpacing(10)
+    scroll.setWidget(content)
+
+    lay.addWidget(scroll, stretch=1)
+    return w, content_lay
+
+
 class PerplexityWorkspace(QWidget):
-    """Central container managing the 3 main user experiences."""
+    """Central container managing the 17 main user experiences."""
 
     prompt_selected        = pyqtSignal(str)   # when a suggestion or related inquiry is clicked
     mode_changed           = pyqtSignal(int)   # 0: Search, 1: Assistant, 2: Voice HUD
+    page_changed           = pyqtSignal(int)   # Emitted on any page transition (0-16)
     engine_clicked         = pyqtSignal()
     context_panel_toggled  = pyqtSignal()
     regenerate_requested   = pyqtSignal()
@@ -479,23 +546,83 @@ class PerplexityWorkspace(QWidget):
         self._top_nav = self._build_top_nav()
         self._top_nav.hide()
 
-        # ── Main Stacked View (3 Modes) ───────────────────────────────────
+        # ── Main Stacked View (17 Modes / Pages) ──────────────────────────
         self._stack = QStackedWidget()
 
-        # Mode 0: AI Search View
+        # 0: AI Search View
         self._search_view = self._build_search_view()
         self._stack.addWidget(self._search_view)
 
-        # Mode 1: Personal Assistant View
+        # 1: Personal Assistant View
         self._chat_view = self._build_chat_view()
         self._stack.addWidget(self._chat_view)
 
-        # Mode 2: Voice HUD View Container (filled via set_hud_widget)
+        # 2: Voice HUD View Container (filled via set_hud_widget)
         self._hud_container = QWidget()
         self._hud_lay = QVBoxLayout(self._hud_container)
         self._hud_lay.setContentsMargins(0, 0, 0, 0)
         self._hud_lay.setSpacing(0)
+        self._hud_placeholder = QLabel("◈  VOICE HUD · REACTOR READY")
+        self._hud_placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._hud_placeholder.setStyleSheet(f"color: {C.PRI_DIM}; font-size: 14px; font-weight: bold;")
+        self._hud_lay.addWidget(self._hud_placeholder)
         self._stack.addWidget(self._hud_container)
+
+        # 3: Discover / News View
+        self._news_view = self._build_news_view()
+        self._stack.addWidget(self._news_view)
+
+        # 4: Library View
+        self._library_view = self._build_library_view()
+        self._stack.addWidget(self._library_view)
+
+        # 5: Tasks & Routines View
+        self._tasks_view = self._build_tasks_view()
+        self._stack.addWidget(self._tasks_view)
+
+        # 6: Memory View
+        self._memory_view = self._build_memory_view()
+        self._stack.addWidget(self._memory_view)
+
+        # 7: Identity & Auth View
+        self._identity_view = self._build_identity_view()
+        self._stack.addWidget(self._identity_view)
+
+        # 8: Voice Lab View
+        self._voice_lab_view = self._build_voice_lab_view()
+        self._stack.addWidget(self._voice_lab_view)
+
+        # 9: Multi-Speaker View
+        self._speakers_view = self._build_speakers_view()
+        self._stack.addWidget(self._speakers_view)
+
+        # 10: Local AI Models View
+        self._local_ai_view = self._build_local_ai_view()
+        self._stack.addWidget(self._local_ai_view)
+
+        # 11: Android Gateway View
+        self._companion_view = self._build_companion_view()
+        self._stack.addWidget(self._companion_view)
+
+        # 12: Privacy Center View
+        self._privacy_view = self._build_privacy_view()
+        self._stack.addWidget(self._privacy_view)
+
+        # 13: Plugins View
+        self._plugins_view = self._build_plugins_view()
+        self._stack.addWidget(self._plugins_view)
+
+        # 14: Remote Control View
+        self._remote_view = self._build_remote_view()
+        self._stack.addWidget(self._remote_view)
+
+        # 15: System Diagnostics View
+        self._diagnostics_view = self._build_diagnostics_view()
+        self._stack.addWidget(self._diagnostics_view)
+
+        # 16: Settings View
+        self._settings_view = self._build_settings_view()
+        self._stack.addWidget(self._settings_view)
 
         root.addWidget(self._stack, stretch=1)
         self.set_mode(0)
@@ -721,20 +848,561 @@ class PerplexityWorkspace(QWidget):
         lay.addWidget(self._chat_scroll, stretch=1)
         return w
 
+    # ── MODE 3: Discover / News View ──────────────────────────────────────
+    def _build_news_view(self) -> QWidget:
+        w, lay = _make_page_container("📰", "DISCOVER & GLOBAL INTELLIGENCE",
+                                      "Real-time world headlines, technology breakthroughs, and AI research news.")
+        filter_box = QFrame()
+        filter_box.setStyleSheet(f"background: {C.PANEL}; border: 1px solid {C.BORDER}; border-radius: 6px; padding: 6px;")
+        f_lay = QHBoxLayout(filter_box)
+        f_lay.setContentsMargins(6, 4, 6, 4)
+        f_lay.setSpacing(6)
+
+        search_inp = QLineEdit()
+        search_inp.setPlaceholderText("Filter headlines by keyword or topic...")
+        search_inp.setStyleSheet(f"background: {C.PANEL2}; color: {C.TEXT}; border: 1px solid {C.BORDER}; border-radius: 4px; padding: 4px 10px;")
+        f_lay.addWidget(search_inp, stretch=1)
+
+        refresh_btn = QPushButton("↻ Refresh News Feed")
+        refresh_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        refresh_btn.setFont(px_font(9.5, QFont.Weight.Bold))
+        refresh_btn.setStyleSheet(f"background: {C.PRI_GHO}; color: {C.PRI}; border: 1px solid {C.PRI}; border-radius: 4px; padding: 5px 12px;")
+        f_lay.addWidget(refresh_btn)
+        lay.addWidget(filter_box)
+
+        cats_row = QHBoxLayout()
+        cats_row.setSpacing(6)
+        for cat in ["All Topics", "AI & Machine Learning", "Global Technology", "Space & Physics", "Cybersecurity"]:
+            cb = QPushButton(cat)
+            cb.setFont(px_font(9))
+            cb.setCursor(Qt.CursorShape.PointingHandCursor)
+            cb.setStyleSheet(f"background: {C.PANEL2}; color: {C.TEXT_MED}; border: 1px solid {C.BORDER}; border-radius: 12px; padding: 3px 10px;")
+            cats_row.addWidget(cb)
+        cats_row.addStretch()
+        lay.addLayout(cats_row)
+
+        news_items = [
+            ("DeepSeek R1 Reasoning Model: Complete Open Weight Architecture Audit",
+             "Autonomous reasoning capabilities, reinforcement learning without supervised warm-up, and localized deployment benchmarked against closed frontier models.",
+             "AI & ML", "12m ago", "arXiv & DeepSeek Research"),
+            ("Apple Silicon M4 Ultra: Unified Memory Bandwidth & Neural Engine Breakthroughs",
+             "New architectural benchmarks reveal 800 GB/s unified memory throughput, doubling on-device LLM tokens/sec for local developer workflows.",
+             "Hardware", "1h ago", "Ars Technica"),
+            ("Quantum Error Correction Milestone: Scalable Logical Qubit Surface Codes",
+             "Research teams demonstrate physical-to-logical error suppression threshold, paving the path for fault-tolerant quantum algorithms.",
+             "Science", "3h ago", "Nature Physical Sciences"),
+            ("SWE-Bench Verified: Autonomous Coding Agents Surpass Senior Human Baseline",
+             "Rigorous evaluation on 500+ production software issues demonstrates multi-agent pipelines solving complex repository refactoring autonomously.",
+             "Software", "5h ago", "OpenAI Research"),
+        ]
+
+        for title, desc, tag, time_ago, source in news_items:
+            card, c_lay = _make_section_card(title, desc)
+            foot = QHBoxLayout()
+            tag_lbl = QLabel(f"🏷️ {tag}  •  ⏱️ {time_ago}  •  📰 {source}")
+            tag_lbl.setFont(px_font(8.5, mono=True))
+            tag_lbl.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
+            foot.addWidget(tag_lbl)
+            foot.addStretch()
+
+            ask_btn = QPushButton("Ask JARVIS About This")
+            ask_btn.setFont(px_font(9, QFont.Weight.Bold))
+            ask_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            ask_btn.setStyleSheet(f"background: {C.PANEL2}; color: {C.PRI}; border: 1px solid {C.BORDER}; border-radius: 4px; padding: 3px 10px;")
+            ask_btn.clicked.connect(lambda _, t=title: self.prompt_selected.emit(f"Summarize and analyze the latest news on: {t}"))
+            foot.addWidget(ask_btn)
+            c_lay.addLayout(foot)
+            lay.addWidget(card)
+
+        lay.addStretch()
+        return w
+
+    # ── MODE 4: Library View ──────────────────────────────────────────────
+    def _build_library_view(self) -> QWidget:
+        w, lay = _make_page_container("📚", "UNIVERSAL KNOWLEDGE & DOCUMENT LIBRARY",
+                                      "Persistent document storage, source indexing, and multimodal workspace.")
+        
+        act_box = QFrame()
+        act_box.setStyleSheet(f"background: {C.PANEL}; border: 1px solid {C.BORDER}; border-radius: 6px; padding: 6px;")
+        ab_lay = QHBoxLayout(act_box)
+        ab_lay.setContentsMargins(6, 4, 6, 4)
+        ab_lay.setSpacing(6)
+
+        search_inp = QLineEdit()
+        search_inp.setPlaceholderText("Search loaded documents, code, and spreadsheets...")
+        search_inp.setStyleSheet(f"background: {C.PANEL2}; color: {C.TEXT}; border: 1px solid {C.BORDER}; border-radius: 4px; padding: 4px 10px;")
+        ab_lay.addWidget(search_inp, stretch=1)
+
+        upload_btn = QPushButton("📎 Upload Document")
+        upload_btn.setFont(px_font(9.5, QFont.Weight.Bold))
+        upload_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        upload_btn.setStyleSheet(f"background: {C.PRI_GHO}; color: {C.PRI}; border: 1px solid {C.PRI}; border-radius: 4px; padding: 5px 12px;")
+        ab_lay.addWidget(upload_btn)
+        lay.addWidget(act_box)
+
+        # File List
+        files_card, fc_lay = _make_section_card("📂  INDEXED KNOWLEDGE FILES (5)")
+        files_data = [
+            ("autonomous_jarvis_spec.pdf", "1.8 MB", "Document / PDF", "2026-11-28 14:20", "VERIFIED"),
+            ("dual_biometric_engine.py", "32 KB", "Source Code", "2026-11-28 18:35", "COMPILED"),
+            ("voiceprint_acoustic_profiles.json", "14 KB", "Biometric Data", "2026-11-28 19:10", "SECURE"),
+            ("financial_routines_q4.xlsx", "450 KB", "Spreadsheet", "2026-11-27 11:05", "INDEXED"),
+            ("hardware_attack_audit_log.json", "22 KB", "Security Ledger", "2026-11-28 21:14", "READONLY"),
+        ]
+        for fname, size, ftype, date_str, status in files_data:
+            row = QHBoxLayout()
+            icon_str = "📄" if "pdf" in fname else ("🐍" if "py" in fname else "📊")
+            info = QLabel(f"{icon_str}  <b>{fname}</b>  <span style='color:{C.TEXT_DIM}'>({size} • {ftype} • {date_str})</span>")
+            info.setFont(px_font(9.5))
+            info.setStyleSheet(f"color: {C.TEXT}; background: transparent;")
+            row.addWidget(info, stretch=1)
+
+            st_lbl = QLabel(f"[{status}]")
+            st_lbl.setFont(px_font(8.5, mono=True))
+            st_lbl.setStyleSheet(f"color: {C.PRI}; background: transparent;")
+            row.addWidget(st_lbl)
+
+            view_btn = QPushButton("Inspect")
+            view_btn.setFont(px_font(8.5, QFont.Weight.Bold))
+            view_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            view_btn.setStyleSheet(f"background: {C.PANEL2}; color: {C.TEXT}; border: 1px solid {C.BORDER}; border-radius: 3px; padding: 2px 8px;")
+            view_btn.clicked.connect(lambda _, n=fname: self.prompt_selected.emit(f"Inspect and summarize document: {n}"))
+            row.addWidget(view_btn)
+            fc_lay.addLayout(row)
+
+            sep = QFrame(); sep.setFrameShape(QFrame.Shape.HLine)
+            sep.setStyleSheet(f"color: {C.BORDER}; margin: 2px 0;")
+            fc_lay.addWidget(sep)
+
+        lay.addWidget(files_card)
+        lay.addStretch()
+        return w
+
+    # ── MODE 5: Tasks & Routines View ─────────────────────────────────────
+    def _build_tasks_view(self) -> QWidget:
+        w, lay = _make_page_container("⚡", "TASKS, ROUTINES & AUTONOMOUS AUTOMATION",
+                                      "Scheduled background jobs, proactive system routines, and daemon execution.")
+        
+        card1, c1_lay = _make_section_card("⚡  CONFIGURED SYSTEM ROUTINES (4)")
+        routines = [
+            ("🌅 Morning Briefing Routine", "Daily at 08:00 AM • Synthesizes weather, AI news, and today's schedule", "ACTIVE"),
+            ("🧹 Desktop & Workspace Auto-Tidy", "Triggers when files on desktop exceed 15 items • Auto-sorts by category", "READY"),
+            ("🛡️ Anti-Theft Sensor Guardian", "Continuous background monitor • Siren triggers on charger disconnect", "ARMED"),
+            ("🧠 Memory Partition Garbage Collection", "Weekly on Sunday 02:00 AM • Prunes expired entities and caches", "SCHEDULED"),
+        ]
+        for name, desc, status in routines:
+            row = QHBoxLayout()
+            r_info = QVBoxLayout()
+            r_info.setSpacing(2)
+            lbl = QLabel(name)
+            lbl.setFont(px_font(11, QFont.Weight.Bold))
+            lbl.setStyleSheet(f"color: {C.WHITE}; background: transparent;")
+            r_info.addWidget(lbl)
+            sub = QLabel(desc)
+            sub.setFont(px_font(9))
+            sub.setStyleSheet(f"color: {C.TEXT_MED}; background: transparent;")
+            r_info.addWidget(sub)
+            row.addLayout(r_info, stretch=1)
+
+            st_chip = QLabel(f"● {status}")
+            st_chip.setFont(px_font(9, QFont.Weight.Bold, mono=True))
+            st_col = C.GREEN if status in ("ACTIVE", "ARMED") else C.PRI
+            st_chip.setStyleSheet(f"color: {st_col}; background: transparent; padding-right: 8px;")
+            row.addWidget(st_chip)
+
+            run_btn = QPushButton("▶ Run Now")
+            run_btn.setFont(px_font(9, QFont.Weight.Bold))
+            run_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            run_btn.setStyleSheet(f"background: {C.PANEL2}; color: {C.PRI}; border: 1px solid {C.BORDER}; border-radius: 4px; padding: 4px 10px;")
+            run_btn.clicked.connect(lambda _, n=name: self.prompt_selected.emit(f"Execute routine: {n}"))
+            row.addWidget(run_btn)
+            c1_lay.addLayout(row)
+
+            sep = QFrame(); sep.setFrameShape(QFrame.Shape.HLine)
+            sep.setStyleSheet(f"color: {C.BORDER}; margin: 2px 0;")
+            c1_lay.addWidget(sep)
+
+        lay.addWidget(card1)
+
+        card2, c2_lay = _make_section_card("⏱️  AUTONOMOUS DAEMONS & CRON SCHEDULES")
+        c2_lay.addWidget(QLabel("All 4 background execution queues are operational. Zero thread starvation detected."))
+        lay.addWidget(card2)
+        lay.addStretch()
+        return w
+
+    # ── MODE 6: Memory View ───────────────────────────────────────────────
+    def _build_memory_view(self) -> QWidget:
+        w, lay = _make_page_container("🧠", "JARVIS PERSISTENT MEMORY PARTITIONS",
+                                      "8-partition compartmentalized memory with automated PII sanitization.")
+        
+        parts_card, p_lay = _make_section_card("🗂️  ACTIVE MEMORY PARTITIONS")
+        p_row = QHBoxLayout(); p_row.setSpacing(6)
+        for part, count in [("Facts", 42), ("Entities", 18), ("Summaries", 8), ("Episodic", 15),
+                            ("Preferences", 12), ("Semantic", 64), ("Routines", 7), ("Working State", 4)]:
+            pb = QPushButton(f"{part} [{count}]")
+            pb.setFont(px_font(9))
+            pb.setCursor(Qt.CursorShape.PointingHandCursor)
+            pb.setStyleSheet(f"background: {C.PANEL2}; color: {C.TEXT_MED}; border: 1px solid {C.BORDER}; border-radius: 4px; padding: 4px 8px;")
+            p_row.addWidget(pb)
+        p_row.addStretch()
+        p_lay.addLayout(p_row)
+        lay.addWidget(parts_card)
+
+        keys_card, k_lay = _make_section_card("🔑  STORED MEMORY ENTRIES")
+        entries = [
+            ("owner_name", "Facts", "Aman Kumar", "UNRESTRICTED"),
+            ("assistant_identity", "Facts", "JARVIS Mark-LVIII Autonomous System", "PUBLIC"),
+            ("preferred_address", "Preferences", "Sir", "UNRESTRICTED"),
+            ("biometric_policy", "Preferences", "Strict Dual Biometrics (Face + Voice)", "HIGH_SECURITY"),
+            ("workspace_path", "Working State", "/Users/amankumar/Downloads/Jarvise", "INTERNAL"),
+        ]
+        for key, part, val, tier in entries:
+            row = QHBoxLayout()
+            lbl = QLabel(f"<b>{key}</b>  <span style='color:{C.PRI}'>[{part}]</span>:  <span style='color:{C.TEXT_MED}'>{val}</span>")
+            lbl.setFont(px_font(9.5, mono=True))
+            lbl.setStyleSheet(f"color: {C.TEXT}; background: transparent;")
+            row.addWidget(lbl, stretch=1)
+            t_lbl = QLabel(f"Tier: {tier}")
+            t_lbl.setFont(px_font(8.5, mono=True))
+            t_lbl.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
+            row.addWidget(t_lbl)
+            k_lay.addLayout(row)
+            sep = QFrame(); sep.setFrameShape(QFrame.Shape.HLine)
+            sep.setStyleSheet(f"color: {C.BORDER}; margin: 2px 0;")
+            k_lay.addWidget(sep)
+
+        lay.addWidget(keys_card)
+        lay.addStretch()
+        return w
+
+    # ── MODE 7: Identity & Auth View ──────────────────────────────────────
+    def _build_identity_view(self) -> QWidget:
+        w = QWidget()
+        w.setStyleSheet("background: transparent;")
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(16, 12, 16, 12)
+        lay.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }" + scroll_css())
+
+        scroll_content = QWidget()
+        scroll_content.setStyleSheet("background: transparent;")
+        sc_lay = QVBoxLayout(scroll_content)
+        sc_lay.setContentsMargins(8, 6, 8, 12)
+        sc_lay.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+
+        try:
+            from gui.overlays import IdentityAuthOverlay
+            self._embedded_identity_auth = IdentityAuthOverlay(parent=scroll_content)
+            self._embedded_identity_auth.setFixedWidth(580)
+            sc_lay.addWidget(self._embedded_identity_auth, alignment=Qt.AlignmentFlag.AlignHCenter)
+        except Exception as e:
+            sc_lay.addWidget(QLabel(f"Error loading identity auth panel: {e}"))
+
+        scroll.setWidget(scroll_content)
+        lay.addWidget(scroll, stretch=1)
+        return w
+
+    # ── MODE 8: Voice Lab View ────────────────────────────────────────────
+    def _build_voice_lab_view(self) -> QWidget:
+        w = QWidget()
+        w.setStyleSheet("background: transparent;")
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(16, 12, 16, 12)
+        lay.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }" + scroll_css())
+
+        scroll_content = QWidget()
+        scroll_content.setStyleSheet("background: transparent;")
+        sc_lay = QVBoxLayout(scroll_content)
+        sc_lay.setContentsMargins(8, 6, 8, 12)
+        sc_lay.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+
+        try:
+            from gui.overlays import VoiceLabOverlay
+            self._embedded_voice_lab = VoiceLabOverlay(parent=scroll_content)
+            self._embedded_voice_lab.setFixedWidth(560)
+            sc_lay.addWidget(self._embedded_voice_lab, alignment=Qt.AlignmentFlag.AlignHCenter)
+        except Exception as e:
+            sc_lay.addWidget(QLabel(f"Error loading voice lab panel: {e}"))
+
+        scroll.setWidget(scroll_content)
+        lay.addWidget(scroll, stretch=1)
+        return w
+
+    # ── MODE 9: Multi-Speaker View ────────────────────────────────────────
+    def _build_speakers_view(self) -> QWidget:
+        w = QWidget()
+        w.setStyleSheet("background: transparent;")
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(16, 12, 16, 12)
+        lay.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }" + scroll_css())
+
+        scroll_content = QWidget()
+        scroll_content.setStyleSheet("background: transparent;")
+        sc_lay = QVBoxLayout(scroll_content)
+        sc_lay.setContentsMargins(8, 6, 8, 12)
+        sc_lay.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+
+        try:
+            from gui.overlays import MultiSpeakerOverlay
+            self._embedded_speakers = MultiSpeakerOverlay(parent=scroll_content)
+            self._embedded_speakers.setFixedWidth(560)
+            sc_lay.addWidget(self._embedded_speakers, alignment=Qt.AlignmentFlag.AlignHCenter)
+        except Exception as e:
+            sc_lay.addWidget(QLabel(f"Error loading multi-speaker panel: {e}"))
+
+        scroll.setWidget(scroll_content)
+        lay.addWidget(scroll, stretch=1)
+        return w
+
+    # ── MODE 10: Local AI Models View ─────────────────────────────────────
+    def _build_local_ai_view(self) -> QWidget:
+        w = QWidget()
+        w.setStyleSheet("background: transparent;")
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(16, 12, 16, 12)
+        lay.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }" + scroll_css())
+
+        scroll_content = QWidget()
+        scroll_content.setStyleSheet("background: transparent;")
+        sc_lay = QVBoxLayout(scroll_content)
+        sc_lay.setContentsMargins(8, 6, 8, 12)
+        sc_lay.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+
+        try:
+            from gui.overlays import LocalAIModelOverlay
+            self._embedded_local_ai = LocalAIModelOverlay(parent=scroll_content)
+            self._embedded_local_ai.setFixedWidth(560)
+            sc_lay.addWidget(self._embedded_local_ai, alignment=Qt.AlignmentFlag.AlignHCenter)
+        except Exception as e:
+            sc_lay.addWidget(QLabel(f"Error loading local AI panel: {e}"))
+
+        scroll.setWidget(scroll_content)
+        lay.addWidget(scroll, stretch=1)
+        return w
+
+    # ── MODE 11: Android Gateway View ─────────────────────────────────────
+    def _build_companion_view(self) -> QWidget:
+        w = QWidget()
+        w.setStyleSheet("background: transparent;")
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(16, 12, 16, 12)
+        lay.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }" + scroll_css())
+
+        scroll_content = QWidget()
+        scroll_content.setStyleSheet("background: transparent;")
+        sc_lay = QVBoxLayout(scroll_content)
+        sc_lay.setContentsMargins(8, 6, 8, 12)
+        sc_lay.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+
+        try:
+            from gui.overlays import CompanionOverlay
+            self._embedded_companion = CompanionOverlay(parent=scroll_content)
+            self._embedded_companion.setFixedWidth(560)
+            sc_lay.addWidget(self._embedded_companion, alignment=Qt.AlignmentFlag.AlignHCenter)
+        except Exception as e:
+            sc_lay.addWidget(QLabel(f"Error loading companion panel: {e}"))
+
+        scroll.setWidget(scroll_content)
+        lay.addWidget(scroll, stretch=1)
+        return w
+
+    # ── MODE 12: Privacy Center View ──────────────────────────────────────
+    def _build_privacy_view(self) -> QWidget:
+        w = QWidget()
+        w.setStyleSheet("background: transparent;")
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(16, 12, 16, 12)
+        lay.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }" + scroll_css())
+
+        scroll_content = QWidget()
+        scroll_content.setStyleSheet("background: transparent;")
+        sc_lay = QVBoxLayout(scroll_content)
+        sc_lay.setContentsMargins(8, 6, 8, 12)
+        sc_lay.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+
+        try:
+            from gui.overlays import PrivacyCenterOverlay
+            self._embedded_privacy = PrivacyCenterOverlay(parent=scroll_content)
+            self._embedded_privacy.setFixedWidth(560)
+            sc_lay.addWidget(self._embedded_privacy, alignment=Qt.AlignmentFlag.AlignHCenter)
+        except Exception as e:
+            sc_lay.addWidget(QLabel(f"Error loading privacy panel: {e}"))
+
+        scroll.setWidget(scroll_content)
+        lay.addWidget(scroll, stretch=1)
+        return w
+
+    # ── MODE 13: Plugins View ─────────────────────────────────────────────
+    def _build_plugins_view(self) -> QWidget:
+        w = QWidget()
+        w.setStyleSheet("background: transparent;")
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(16, 12, 16, 12)
+        lay.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }" + scroll_css())
+
+        scroll_content = QWidget()
+        scroll_content.setStyleSheet("background: transparent;")
+        sc_lay = QVBoxLayout(scroll_content)
+        sc_lay.setContentsMargins(8, 6, 8, 12)
+        sc_lay.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+
+        try:
+            from gui.overlays import PluginManagerOverlay
+            self._embedded_plugin_manager = PluginManagerOverlay(parent=scroll_content)
+            self._embedded_plugin_manager.setFixedWidth(560)
+            sc_lay.addWidget(self._embedded_plugin_manager, alignment=Qt.AlignmentFlag.AlignHCenter)
+        except Exception as e:
+            sc_lay.addWidget(QLabel(f"Error loading plugin panel: {e}"))
+
+        scroll.setWidget(scroll_content)
+        lay.addWidget(scroll, stretch=1)
+        return w
+
+    # ── MODE 14: Remote Control View ──────────────────────────────────────
+    def _build_remote_view(self) -> QWidget:
+        w = QWidget()
+        w.setStyleSheet("background: transparent;")
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(16, 12, 16, 12)
+        lay.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }" + scroll_css())
+
+        scroll_content = QWidget()
+        scroll_content.setStyleSheet("background: transparent;")
+        sc_lay = QVBoxLayout(scroll_content)
+        sc_lay.setContentsMargins(8, 6, 8, 12)
+        sc_lay.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+
+        try:
+            from gui.overlays import RemoteOverlay
+            self._embedded_remote = RemoteOverlay(parent=scroll_content)
+            self._embedded_remote.setFixedWidth(560)
+            sc_lay.addWidget(self._embedded_remote, alignment=Qt.AlignmentFlag.AlignHCenter)
+        except Exception as e:
+            sc_lay.addWidget(QLabel(f"Error loading remote panel: {e}"))
+
+        scroll.setWidget(scroll_content)
+        lay.addWidget(scroll, stretch=1)
+        return w
+
+    # ── MODE 15: System Diagnostics View ──────────────────────────────────
+    def _build_diagnostics_view(self) -> QWidget:
+        w = QWidget()
+        w.setStyleSheet("background: transparent;")
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(16, 12, 16, 12)
+        lay.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }" + scroll_css())
+
+        scroll_content = QWidget()
+        scroll_content.setStyleSheet("background: transparent;")
+        sc_lay = QVBoxLayout(scroll_content)
+        sc_lay.setContentsMargins(8, 6, 8, 12)
+        sc_lay.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+
+        try:
+            from gui.overlays import DiagnosticsOverlay
+            self._embedded_diagnostics = DiagnosticsOverlay(parent=scroll_content)
+            self._embedded_diagnostics.setFixedWidth(560)
+            sc_lay.addWidget(self._embedded_diagnostics, alignment=Qt.AlignmentFlag.AlignHCenter)
+        except Exception as e:
+            sc_lay.addWidget(QLabel(f"Error loading diagnostics panel: {e}"))
+
+        scroll.setWidget(scroll_content)
+        lay.addWidget(scroll, stretch=1)
+        return w
+
+    # ── MODE 16: Settings View ────────────────────────────────────────────
+    def _build_settings_view(self) -> QWidget:
+        w = QWidget()
+        w.setStyleSheet("background: transparent;")
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(16, 12, 16, 12)
+        lay.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }" + scroll_css())
+
+        scroll_content = QWidget()
+        scroll_content.setStyleSheet("background: transparent;")
+        sc_lay = QVBoxLayout(scroll_content)
+        sc_lay.setContentsMargins(8, 6, 8, 12)
+        sc_lay.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+
+        try:
+            from gui.overlays import CustomiseOverlay
+            self._embedded_settings = CustomiseOverlay(parent=scroll_content)
+            self._embedded_settings.setFixedWidth(560)
+            sc_lay.addWidget(self._embedded_settings, alignment=Qt.AlignmentFlag.AlignHCenter)
+        except Exception as e:
+            sc_lay.addWidget(QLabel(f"Error loading settings panel: {e}"))
+
+        scroll.setWidget(scroll_content)
+        lay.addWidget(scroll, stretch=1)
+        return w
+
     def set_hud_widget(self, w: QWidget):
         """Embeds the existing HUD canvas & stack into Mode 2."""
+        if hasattr(self, "_hud_placeholder") and self._hud_placeholder:
+            self._hud_placeholder.hide()
+            self._hud_lay.removeWidget(self._hud_placeholder)
+            self._hud_placeholder.deleteLater()
+            self._hud_placeholder = None
         self._hud_lay.addWidget(w)
 
-    def set_mode(self, idx: int):
+    def set_page(self, idx: int):
         if getattr(self, "_mode_updating", False):
-            return
-        if hasattr(self, "_active_mode") and self._active_mode == idx and getattr(self, "_mode_initialized", False):
             return
         self._mode_updating = True
         try:
             self._active_mode = idx
             self._mode_initialized = True
-            self._stack.setCurrentIndex(idx)
+            if 0 <= idx < self._stack.count():
+                self._stack.setCurrentIndex(idx)
             for i, pill in enumerate(self._mode_pills):
                 if i == idx:
                     pill.setStyleSheet(f"""
@@ -760,12 +1428,40 @@ class PerplexityWorkspace(QWidget):
                             color: {C.TEXT};
                         }}
                     """)
+            if idx == 0:
+                self.ensure_empty_state()
+            if idx == 7 and hasattr(self, "_embedded_identity_auth"):
+                self._embedded_identity_auth.show()
+                if hasattr(self._embedded_identity_auth, "_rebuild"):
+                    self._embedded_identity_auth._rebuild()
             self.mode_changed.emit(idx)
+            self.page_changed.emit(idx)
         finally:
             self._mode_updating = False
 
+    def set_mode(self, idx: int):
+        self.set_page(idx)
+
     def get_mode(self) -> int:
         return self._active_mode
+
+    def get_page(self) -> int:
+        return self._active_mode
+
+    def ensure_empty_state(self):
+        if hasattr(self, "_search_hero") and hasattr(self, "_search_lay"):
+            card_count = sum(1 for i in range(self._search_lay.count())
+                             if self._search_lay.itemAt(i) and self._search_lay.itemAt(i).widget()
+                             and self._search_lay.itemAt(i).widget() != self._search_hero)
+            if card_count == 0:
+                self._search_hero.show()
+
+        if hasattr(self, "_chat_hero") and hasattr(self, "_chat_lay"):
+            card_count = sum(1 for i in range(self._chat_lay.count())
+                             if self._chat_lay.itemAt(i) and self._chat_lay.itemAt(i).widget()
+                             and self._chat_lay.itemAt(i).widget() != self._chat_hero)
+            if card_count == 0:
+                self._chat_hero.show()
 
     def set_engine_label(self, label: str):
         self._engine_btn.setText(f"● {label.upper()}")

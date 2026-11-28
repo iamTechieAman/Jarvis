@@ -352,6 +352,24 @@ class HudCanvas(QWidget):
             if self._on_screen():
                 self.update()
 
+    def pause_animation(self) -> None:
+        """Pauses the 60fps animation timer when HUD canvas is off-screen/hidden."""
+        if hasattr(self, "_tmr") and self._tmr.isActive():
+            self._tmr.stop()
+
+    def resume_animation(self) -> None:
+        """Resumes the 60fps animation timer when HUD canvas becomes visible."""
+        if hasattr(self, "_tmr") and not self._tmr.isActive():
+            self._tmr.start(16)
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        self.pause_animation()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.resume_animation()
+
     def _on_screen(self) -> bool:
         """True only when this canvas can actually be seen by the user."""
         try:
