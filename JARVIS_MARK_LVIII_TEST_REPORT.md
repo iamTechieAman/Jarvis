@@ -12,13 +12,13 @@
 | Metric | Result |
 |---|---|
 | **Total Test Suites** | 22 |
-| **Total Test Cases Executed** | 162 |
-| **Passing Tests** | 162 |
+| **Total Test Cases Executed** | 167 |
+| **Passing Tests** | 167 |
 | **Failing Tests** | 0 |
 | **Errors** | 0 |
 | **Skipped Tests** | 0 |
 | **Overall Pass Rate** | **100.0%** |
-| **Total Execution Duration** | **50.101s** |
+| **Total Execution Duration** | **54.535s** |
 
 ---
 
@@ -26,7 +26,7 @@
 
 | Test Suite Module | Test Count | Status | Focus Area |
 |---|---|---|---|
-| `tests/test_mark_lviii_security.py` | 5 | ✅ PASS | Context isolation, fail-closed biometrics, HMAC tampering rejection |
+| `tests/test_mark_lviii_security.py` | 10 | ✅ PASS | Context isolation, fail-closed biometrics, HMAC tampering rejection, scope isolation, public usability |
 | `tests/test_h35_openjarvis_voice_polish.py` | 9 | ✅ PASS | TTS phonetic normalization, OpenJarvis voice adapters, pitch estimation |
 | `tests/test_language_and_mute_stall.py` | 6 | ✅ PASS | Long-mute reconnection preservation, Hindi/English language switching |
 | `tests/test_whatsapp_file_and_browser.py` | 10 | ✅ PASS | Implicit file attachment, AppleScript escaping, browser web extraction |
@@ -48,16 +48,23 @@
 | `tests/test_h3_3_media_search.py` | 4 | ✅ PASS | Media metadata search, YouTube resolution |
 | `tests/test_h3_3_red_team.py` | 5 | ✅ PASS | Adversarial prompt defenses, jailbreak immunity, safety guardrails |
 | `tests/test_h3_3_whatsapp.py` | 5 | ✅ PASS | Desktop client automation, chat selection, message formatting |
-| **TOTAL** | **162** | **100% PASS** | **Complete JARVIS Mark-LVIII System** |
+| **TOTAL** | **167** | **100% PASS** | **Complete JARVIS Mark-LVIII System** |
 
 ---
 
 ## 3. High-Priority Regression Verifications
 
 ### 3.1 Security Hardening (`tests/test_mark_lviii_security.py`)
-1. `test_01_contextvar_speaker_isolation`: Verifies that concurrent calls on separate contexts do not leak speaker roles.
+1. `test_01_default_speaker_is_unknown`: Verifies that default initialized state is `UNKNOWN` and cannot access owner actions.
 2. `test_02_unauthenticated_speaker_denied_owner_action`: Confirms that unauthenticated speakers cannot execute elevated actions.
 3. `test_03_voice_verifier_fail_closed_on_corrupt_vector`: Proves that missing, empty, or corrupted voice profiles fail closed without owner elevation.
+4. `test_04_action_registry_fails_closed_on_permission_exception`: Verifies that permission check errors result in immediate denial.
+5. `test_05_session_tampering_rejected_by_hmac`: Confirms that modified session files are rejected with invalid HMAC signature errors.
+6. `test_06_speaker_scope_isolation_prevents_leakage`: Verifies that `speaker_scope()` isolates context and reverts strictly to `UNKNOWN`.
+7. `test_07_public_actions_remain_accessible_to_guest`: Confirms that public tools remain usable by guests without requiring authentication.
+8. `test_08_spoofed_owner_authenticated_rejected_without_active_session`: Confirms that passing `OWNER_AUTHENTICATED` without active session fails closed.
+9. `test_09_authenticated_owner_session_allows_privileged_operations`: Confirms that legitimate owner session unlocks owner actions.
+10. `test_10_privacy_and_anti_theft_guards_verify_active_session`: Verifies that guard disarming requires verified owner session.
 4. `test_04_action_loader_permission_exception_fails_closed`: Verifies that permission check errors result in immediate denial.
 5. `test_05_owner_session_hmac_tamper_proofing`: Confirms that modified session files are rejected with invalid HMAC signature errors.
 

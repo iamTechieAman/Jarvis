@@ -14,6 +14,7 @@ from core.permissions import (
     get_current_speaker,
     get_current_speaker_role,
     set_current_speaker,
+    speaker_scope,
     check_permission,
 )
 from core.owner_session import get_owner_session, SESSION_FILE
@@ -116,6 +117,56 @@ class TestMarkLVIIIOSecurity(unittest.TestCase):
         from core.owner_session import OwnerSessionManager
         tampered_mgr = OwnerSessionManager()
         self.assertFalse(tampered_mgr.is_owner_session_active(), "Tampered session without valid HMAC must be rejected!")
+
+    def test_06_speaker_scope_isolation_prevents_leakage(self):
+        set_current_speaker(UserRole.UNKNOWN)
+        self.assertEqual(get_current_speaker_role(), UserRole.UNKNOWN)
+
+        with speaker_scope(UserRole.OWNER):
+            self.assertEqual(get_current_speaker_role(), UserRole.OWNER)
+            self.assertEqual(get_current_speaker(), "OWNER")
+
+        # Immediately after leaving scope, must revert strictly to UNKNOWN
+        self.assertEqual(get_current_speaker_role(), UserRole.UNKNOWN)
+        self.assertEqual(get_current_speaker(), "UNKNOWN")
+
+    def test_07_public_actions_remain_accessible_to_guest(self):
+        set_current_speaker(UserRole.TEMPORARY_GUEST)
+        allowed, reason = check_permission(SecurityTier.PUBLIC, "weather_report")
+        self.assertTrue(allowed, "Public actions must remain usable by guests without authentication")
+        self.assertIn("public", reason.lower())
+
+    def test_08_spoofed_owner_authenticated_rejected_without_active_session(self):
+        self.mgr.revoke_session()
+        set_current_speaker(UserRole.UNKNOWN)
+        # Attempt to pass 'OWNER_AUTHENTICATED' string without an active session
+        allowed, reason = check_permission("dev_agent", "OWNER_AUTHENTICATED")
+        self.assertFalse(allowed, "Spoofed OWNER_AUTHENTICATED without active session must be rejected!")
+        self.assertTrue(any(w in reason.lower() for w in ["owner", "authorization", "expired", "required"]))
+
+    def test_09_authenticated_owner_session_allows_privileged_operations(self):
+        self.mgr.authenticate_owner("voice_biometrics", confidence=0.98)
+        set_current_speaker(UserRole.OWNER)
+
+        allowed, reason = check_permission(SecurityTier.OWNER_ONLY, "dev_agent")
+        self.assertTrue(allowed, "Legitimately authenticated owner must be granted access")
+        self.assertIn("Owner", reason)
+
+    def test_10_privacy_and_anti_theft_guards_verify_active_session(self):
+        from actions.privacy_lock import privacy_lock_action
+        from actions.anti_theft import anti_theft_action
+
+        # Unauthenticated speaker should not be able to unlock
+        self.mgr.revoke_session()
+        set_current_speaker(UserRole.TEMPORARY_GUEST)
+
+        res_priv = privacy_lock_action({"action": "unlock"})
+        self.assertIn("Denied", res_priv)
+
+        # Arm anti-theft first so disarm logic is triggered
+        anti_theft_action({"action": "arm", "delay": 0})
+        res_theft = anti_theft_action({"action": "disarm", "pin": "0000"})
+        self.assertIn("Invalid PIN", res_theft)
 
 
 if __name__ == "__main__":

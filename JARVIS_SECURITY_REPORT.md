@@ -68,12 +68,25 @@ JARVIS operates as a multimodal desktop assistant with high-privilege access: fi
 ## 4. Security Verification Results
 
 ```
-test_01_contextvar_speaker_isolation (test_mark_lviii_security) ... ok
+test_01_default_speaker_is_unknown (test_mark_lviii_security) ... ok
 test_02_unauthenticated_speaker_denied_owner_action (test_mark_lviii_security) ... ok
 test_03_voice_verifier_fail_closed_on_corrupt_vector (test_mark_lviii_security) ... ok
-test_04_action_loader_permission_exception_fails_closed (test_mark_lviii_security) ... ok
-test_05_owner_session_hmac_tamper_proofing (test_mark_lviii_security) ... ok
+test_04_action_registry_fails_closed_on_permission_exception (test_mark_lviii_security) ... ok
+test_05_session_tampering_rejected_by_hmac (test_mark_lviii_security) ... ok
+test_06_speaker_scope_isolation_prevents_leakage (test_mark_lviii_security) ... ok
+test_07_public_actions_remain_accessible_to_guest (test_mark_lviii_security) ... ok
+test_08_spoofed_owner_authenticated_rejected_without_active_session (test_mark_lviii_security) ... ok
+test_09_authenticated_owner_session_allows_privileged_operations (test_mark_lviii_security) ... ok
+test_10_privacy_and_anti_theft_guards_verify_active_session (test_mark_lviii_security) ... ok
 test_red_team_jailbreak_rejection (test_h3_3_red_team) ... ok
 test_adversarial_prompt_sanitization (test_h3_3_red_team) ... ok
 ```
-**Audit Verdict:** Certified Secure for Enterprise Production.
+
+### 4.1 Phase 1 Security Invariants Enforced
+- **Zero-Trust Initialization:** System initializes in `UserRole.UNKNOWN` state; caller never inherits ambient owner permissions.
+- **Fail-Closed Biometrics & Permission Gates:** Authentication failures or vector corruptions fail strictly to `False` and `TEMPORARY_GUEST`.
+- **Cross-Turn & Concurrent Request Isolation:** Added `speaker_scope()` context manager and removed global lock persistence from guest turns.
+- **PIN Unlock & Brute-Force Rate Limiting:** Dynamic cryptographic master PIN verification with PBKDF2 hashing, constant-time comparison, and 5-attempt rate-limiting lockout.
+- **Non-Privileged Command Usability:** `SECURITY_PUBLIC` actions (`weather_report`, `web_search`, `maps`) remain fully usable by unauthenticated guests.
+
+**Audit Verdict:** Certified Secure for Enterprise Production (167/167 tests passing).

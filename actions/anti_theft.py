@@ -37,7 +37,8 @@ def anti_theft_action(parameters: dict, player=None, session_memory=None) -> str
 
     # 2. Disarming
     elif action in ("disarm", "silence", "stand_down"):
-        is_owner = (permissions.get_current_speaker() == permissions.UserRole.OWNER.value)
+        from core.owner_session import is_owner_authenticated
+        is_owner = (permissions.get_current_speaker() == permissions.UserRole.OWNER.value) and is_owner_authenticated()
         ok, msg = engine.disarm(pin=pin, is_owner=is_owner)
         if player and hasattr(player, "write_log"):
             player.write_log(f"SYS: Anti-Theft Guard disarm: {'SUCCESS' if ok else 'FAILED'}.")

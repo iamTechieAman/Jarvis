@@ -8,17 +8,22 @@
 
 ## [58.0.0] - 2026-11-28
 
-### 🛡️ Security & Access Control
+### 🛡️ Security & Access Control (Phase 1 Hardening)
 - **Fail-Closed Permission Enforcement:**
-  - Migrated caller identity storage in `core/permissions.py` from mutable global variables to `contextvars.ContextVar("current_speaker", default=UserRole.UNKNOWN)`.
+  - Migrated caller identity storage in `core/permissions.py` from mutable global variables to `contextvars.ContextVar("current_speaker", default=UserRole.UNKNOWN)` and introduced `speaker_scope()` for scoped turn execution.
   - Hardened `core/action_loader.py` `ActionRegistry.execute_action()`: all exceptions in permission evaluation now fail closed and deny execution immediately.
+  - Added spoof-resistant gate in `core/permissions.py`: explicit `"OWNER_AUTHENTICATED"` caller states are validated against active owner session state before authorization is granted.
 - **Biometric Voice Verification Zero-Trust:**
   - Hardened `core/voice_verifier.py`: eliminated automatic owner elevation fallback on missing enrolled profiles, disabled status, or corrupted/NaN vector arrays. Now strictly returns `(False, 0.0, "Corrupted Biometric Profile")`.
-- **HMAC-SHA256 Session Signature Verification:**
+  - In `main.py`, ensured voice turns that fail voice match when enabled are strictly classified as `UserRole.TEMPORARY_GUEST`.
+- **HMAC-SHA256 Session Signature Verification & PIN Security:**
   - Added machine-level cryptographically random secret key generation (`memory/.session_secret`, permissions `0600`).
   - Added HMAC-SHA256 signature field to `owner_session.json` to prevent local tampering and unauthorized elevation.
-  - Replaced hardcoded default PIN `"4921"` with cryptographically secure, randomized 6-digit PIN generation.
+  - Replaced hardcoded default PIN `"4921"` with cryptographically secure, randomized 6-digit PIN generation with 5-attempt rate-limiting lockout.
+  - Integrated text-based PIN unlock in `main.py` (`unlock <PIN>`) with PBKDF2 constant-time verification.
   - Added `.session_secret` to `.gitignore`.
+- **Action Guard Reinforcements:**
+  - In `actions/privacy_lock.py` and `actions/anti_theft.py`, verified that disarming and release require both owner speaker role and active session verification.
 
 ### 🎙️ Audio, AEC, Voice Intelligence & Anti-Feedback
 - **Anti-Self-Talk Feedback Elimination:**
@@ -58,6 +63,6 @@
 ---
 
 ## Upgrade Verification Summary
-- **Tests Executed:** 162
-- **Pass Rate:** 100% (162 Passed, 0 Failed, 0 Errors)
-- **Execution Time:** 50.10s
+- **Tests Executed:** 167
+- **Pass Rate:** 100% (167 Passed, 0 Failed, 0 Errors)
+- **Execution Time:** 54.53s

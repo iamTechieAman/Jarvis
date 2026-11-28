@@ -80,7 +80,8 @@ def privacy_lock_action(parameters: dict, player=None, session_memory=None) -> s
         )
 
     elif action in ("unlock", "disable", "release"):
-        is_owner = (permissions.get_current_speaker() == permissions.UserRole.OWNER.value)
+        from core.owner_session import is_owner_authenticated
+        is_owner = (permissions.get_current_speaker() == permissions.UserRole.OWNER.value) and is_owner_authenticated()
         if not is_owner:
             return "Access Denied: Only the verified owner can release the Privacy Lock."
 

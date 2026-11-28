@@ -26,6 +26,7 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 import numpy as np
 
 from enum import Enum
+import contextlib
 import contextvars
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -98,6 +99,26 @@ def get_current_speaker_role() -> UserRole:
         return _speaker_context.get()
     except Exception:
         return _current_speaker
+
+
+@contextlib.contextmanager
+def speaker_scope(role: UserRole | str):
+    """Context manager to scope speaker identity to a specific request/turn without leaking."""
+    target_role = UserRole.UNKNOWN
+    if isinstance(role, str):
+        val = role.upper()
+        for r in UserRole:
+            if r.value == val or r.name == val:
+                target_role = r
+                break
+    elif isinstance(role, UserRole):
+        target_role = role
+
+    token = _speaker_context.set(target_role)
+    try:
+        yield
+    finally:
+        _speaker_context.reset(token)
 
 # Tool Classification Catalog
 ACTION_SECURITY_LEVELS: Dict[str, str] = {
@@ -396,6 +417,14 @@ def check_permission(
 
     # 1. OWNER has full access to PUBLIC, AUTHORIZED, and OWNER_ONLY
     if speaker_auth_state == "OWNER_AUTHENTICATED":
+        try:
+            from core.owner_session import get_owner_session
+            if not get_owner_session().is_owner_session_active():
+                _log_audit("CHECK_PERM", speaker_name, action_name, False, "Session expired / not authenticated")
+                return False, "Sorry, owner authorization is required for this operation."
+        except Exception:
+            return False, "Sorry, owner authorization is required for this operation."
+
         if tier_str == SECURITY_HIGH_RISK:
             return True, "Owner authenticated for high-risk action."
         _log_audit("CHECK_PERM", speaker_name, action_name, True, "Owner granted")

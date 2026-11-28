@@ -1346,10 +1346,34 @@ class JarvisLive:
                 owner_sess.touch()
                 set_current_speaker(UserRole.OWNER)
             else:
-                owner_sess.authenticate_owner("local_desktop", confidence=1.0)
-                set_current_speaker(UserRole.OWNER)
+                set_current_speaker(UserRole.TEMPORARY_GUEST)
         except Exception:
             pass
+
+        # Check for explicit PIN unlock in text command (e.g., "unlock 123456" or "pin 123456")
+        clean_cmd = text.strip().lower()
+        if clean_cmd.startswith("unlock ") or clean_cmd.startswith("pin ") or clean_cmd.startswith("auth "):
+            parts = text.strip().split()
+            if len(parts) >= 2:
+                candidate_pin = parts[1]
+                try:
+                    from core.owner_session import get_owner_session
+                    from core.permissions import set_current_speaker, UserRole
+                    sm = get_owner_session()
+                    if sm.verify_pin(candidate_pin):
+                        sm.authenticate_owner("pin", confidence=1.0)
+                        set_current_speaker(UserRole.OWNER)
+                        if hasattr(self.ui, "write_log"):
+                            self.ui.write_log("SYS: Owner authenticated via master PIN.")
+                        self.speak("Authentication successful, sir. Owner session unlocked.")
+                        return
+                    else:
+                        if hasattr(self.ui, "write_log"):
+                            self.ui.write_log("SYS: Authentication failed: Invalid PIN.")
+                        self.speak("Authentication failed: Invalid PIN.")
+                        return
+                except Exception as pin_err:
+                    print(f"[JARVIS] PIN verification error: {pin_err}")
 
         # ── H3.5 Smart Context & Short-Hint Resolution ────────────────────
         try:
@@ -2137,6 +2161,9 @@ class JarvisLive:
                                 if match and score >= 0.55:
                                     owner_sess.authenticate_owner("voice_biometrics", confidence=score)
                                     set_current_speaker(UserRole.OWNER)
+                                elif voice_verifier.is_voice_match_enabled():
+                                    # Voice match is enrolled and active, but this turn did NOT match the owner
+                                    set_current_speaker(UserRole.TEMPORARY_GUEST)
                                 elif owner_sess.is_owner_session_active():
                                     owner_sess.touch()
                                     set_current_speaker(UserRole.OWNER)
@@ -2948,7 +2975,7 @@ class JarvisLive:
                         owner_sess.touch()
                         set_current_speaker(UserRole.OWNER)
                     else:
-                        set_current_speaker(UserRole.AUTHORIZED_PERSON)
+                        set_current_speaker(UserRole.TEMPORARY_GUEST)
                 except Exception:
                     pass
                 if self._wake_enabled and not self._awake:

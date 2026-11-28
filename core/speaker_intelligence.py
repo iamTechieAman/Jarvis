@@ -342,6 +342,7 @@ class SpeakerIntelligenceEngine:
                 is_live_human=False,
                 last_heard=now
             )
+            permissions.set_current_speaker(permissions.UserRole.UNKNOWN)
 
         else:
             self._unknown_counter += 1
@@ -355,8 +356,7 @@ class SpeakerIntelligenceEngine:
                 is_live_human=auth_res.is_live,
                 last_heard=now
             )
-            if not self._lock_active:
-                permissions.set_current_speaker(permissions.UserRole.TEMPORARY_GUEST)
+            permissions.set_current_speaker(permissions.UserRole.TEMPORARY_GUEST)
             try:
                 from core.context_resolver import get_context_resolver
                 get_context_resolver().set_speaker_demographics(address, gender)
