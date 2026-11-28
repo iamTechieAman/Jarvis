@@ -345,19 +345,32 @@ def reminder(
     if is_timer and total_seconds <= 900:
         def _precision_alert():
             clean = message.replace('"', '').replace("'", "")
+            alert_text = f"Excuse me sir, your timer for {clean} is up."
             if player and hasattr(player, "write_log"):
                 player.write_log(f"[Timer Alert] ⏰ {clean}")
             try:
                 from core import echo
-                echo.suppress_mic_window(5.0)
-                echo.record_assistant_utterance(f"Excuse me sir, your timer for {clean} is up.")
+                echo.suppress_mic_window(7.0)
+                echo.record_assistant_utterance(alert_text)
+                echo.record_assistant_utterance(f"timer for {clean}")
+                echo.record_assistant_utterance(clean)
+            except Exception:
+                pass
+            try:
+                from core.speaker_intelligence import get_speaker_engine
+                get_speaker_engine().set_tts_playback_active(True)
             except Exception:
                 pass
             if os_name == "mac":
                 try:
-                    subprocess.run(["say", "-v", "Samantha", f"Excuse me sir, your timer for {clean} is up."], check=False)
+                    subprocess.run(["say", "-v", "Samantha", alert_text], check=False)
                 except Exception:
                     pass
+            try:
+                from core.speaker_intelligence import get_speaker_engine
+                threading.Timer(6.0, lambda: get_speaker_engine().set_tts_playback_active(False)).start()
+            except Exception:
+                pass
 
         # Avoid spawning persistent background timers in unit test environments
         is_mock = player is not None and "mock" in str(type(player)).lower()

@@ -25,6 +25,57 @@ import sounddevice as sd
 os.environ.setdefault("USE_TF",                 "0")
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 
+import re
+
+def normalize_tts_text(text: str) -> str:
+    """
+    Cleans markdown formatting, normalizes technical acronyms, and formats
+    Indian/Hinglish terms for clear, natural speech synthesis without stumbles.
+    """
+    if not text:
+        return ""
+    # Remove code blocks
+    s = re.sub(r"```[\s\S]*?```", " [code block omitted] ", text)
+    # Remove inline code backticks
+    s = re.sub(r"`([^`]+)`", r"\1", s)
+    # Remove bold / italic markdown asterisks
+    s = re.sub(r"\*\*([^*]+)\*\*", r"\1", s)
+    s = re.sub(r"\*([^*]+)\*", r"\1", s)
+    s = re.sub(r"__([^_]+)__", r"\1", s)
+    # Remove markdown links: [label](url) -> label
+    s = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", s)
+    # Remove raw URLs
+    s = re.sub(r"https?://\S+", "", s)
+    s = re.sub(r"file://\S+", "", s)
+    # Remove heading hashes and blockquotes
+    s = re.sub(r"^[#>]+\s*", "", s, flags=re.MULTILINE)
+    # Clean bullet points
+    s = re.sub(r"^[-*•]\s*", "", s, flags=re.MULTILINE)
+
+    # Pronunciation mappings for common technical acronyms so they are spelled out naturally
+    replacements = {
+        r"\bAPI\b": "A P I",
+        r"\bAPIs\b": "A P Is",
+        r"\bGUI\b": "G U I",
+        r"\bDMG\b": "D M G",
+        r"\bURL\b": "U R L",
+        r"\bURLs\b": "U R Ls",
+        r"\bSQL\b": "S Q L",
+        r"\bCPU\b": "C P U",
+        r"\bGPU\b": "G P U",
+        r"\bmacOS\b": "mac O S",
+        r"\biOS\b": "eye O S",
+        r"\bWiFi\b": "wi-fi",
+        r"\bHTML\b": "H T M L",
+        r"\bCSS\b": "C S S",
+    }
+    for pattern, rep in replacements.items():
+        s = re.sub(pattern, rep, s, flags=re.IGNORECASE)
+
+    # Normalize whitespace
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
 
 # ---------------------------------------------------------------------------
 # Audio playback helpers
@@ -407,7 +458,9 @@ class TTSPlayer:
                 self._playing = True
             if on_start:
                 on_start()
-            self._engine.speak(text)
+            clean_text = normalize_tts_text(text)
+            if clean_text:
+                self._engine.speak(clean_text)
         except Exception as e:
             print(f"[TTS] Error: {e}")
         finally:

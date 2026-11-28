@@ -78,7 +78,9 @@ class SpeakerIntelligenceEngine:
         # Default Owner Profile
         owner_data = identity_engine.load_owner_profile()
         owner_name = owner_data.get("owner_name", "Aman Kumar") if owner_data else "Primary Owner"
-        owner_addr = owner_data.get("preferred_address", "Sir") if owner_data else "Sir"
+        self._configured_owner_addr = owner_data.get("preferred_address") if owner_data else None
+        self._configured_owner_gender = owner_data.get("gender") if owner_data else None
+        owner_addr = self._configured_owner_addr or "Sir"
 
         self._owner_profile = SpeakerProfile(
             speaker_id="OWNER_001",
@@ -286,11 +288,13 @@ class SpeakerIntelligenceEngine:
         # Resolve Primary Speaker Profile
         primary: SpeakerProfile
         if auth_res.state == "OWNER_AUTHENTICATED":
+            resolved_address = getattr(self, "_configured_owner_addr", None) or address
+            resolved_gender = getattr(self, "_configured_owner_gender", None) or gender
             primary = SpeakerProfile(
                 speaker_id="OWNER_001",
                 name=auth_res.speaker_name or self._owner_profile.name,
                 role="OWNER",
-                preferred_address=self._owner_profile.preferred_address or "Sir",
+                preferred_address=resolved_address,
                 confidence=auth_res.confidence,
                 is_authenticated=True,
                 is_live_human=auth_res.is_live,
@@ -303,7 +307,7 @@ class SpeakerIntelligenceEngine:
             permissions.set_current_speaker(permissions.UserRole.OWNER)
             try:
                 from core.context_resolver import get_context_resolver
-                get_context_resolver().set_speaker_demographics(primary.preferred_address, "MALE")
+                get_context_resolver().set_speaker_demographics(primary.preferred_address, resolved_gender)
             except Exception:
                 pass
 

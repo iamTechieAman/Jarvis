@@ -55,6 +55,16 @@ class TestH35OpenJarvisAndVoicePolish(unittest.TestCase):
         # Test distinct user utterance
         self.assertFalse(is_self_talk_echo("Turn on the room lights please."))
 
+    def test_normalize_tts_text(self):
+        from core.tts import normalize_tts_text
+        raw = "### Hello **Sir**!\nCheck this `code`: [link](https://example.com/api) with **API** and GUI."
+        cleaned = normalize_tts_text(raw)
+        self.assertNotIn("###", cleaned)
+        self.assertNotIn("**", cleaned)
+        self.assertNotIn("https://", cleaned)
+        self.assertIn("A P I", cleaned)
+        self.assertIn("G U I", cleaned)
+
     def test_context_resolver_demographics(self):
         resolver = ContextResolver()
         resolver.set_speaker_demographics("Ma'am", "FEMALE")

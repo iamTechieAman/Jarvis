@@ -339,6 +339,9 @@ def is_self_talk_echo(transcript: str) -> bool:
         "your timer for",
         "reminder boil eggs",
         "jarvis reminder",
+        "boiling egg reminder",
+        "boiling egg",
+        "timer alert",
     ]
     for sp in system_phrases:
         if sp in t_clean:
@@ -350,8 +353,8 @@ def is_self_talk_echo(transcript: str) -> bool:
             if t_clean in u or u in t_clean:
                 return True
             u_words = set(u.split())
-            if len(t_words) >= 3 and len(u_words) >= 3:
-                overlap = len(t_words & u_words) / max(len(t_words), len(u_words))
-                if overlap >= 0.70:
+            if len(t_words) >= 2 and len(u_words) >= 2:
+                overlap = len(t_words & u_words) / min(len(t_words), len(u_words))
+                if overlap >= 0.65:
                     return True
     return False
