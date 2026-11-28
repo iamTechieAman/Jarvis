@@ -178,6 +178,34 @@ class FileTrackerEngine:
         if ext_clean and not ext_clean.startswith("."):
             ext_clean = f".{ext_clean}"
 
+        # On macOS, leverage Spotlight native index for instant resolution
+        if sys.platform == "darwin":
+            try:
+                res = subprocess.run(
+                    ["mdfind", "-name", query_name],
+                    capture_output=True,
+                    text=True,
+                    timeout=1.5
+                )
+                if res.returncode == 0 and res.stdout.strip():
+                    for line in res.stdout.strip().splitlines()[:10]:
+                        item = Path(line.strip())
+                        if item.is_file() and not any(ex in item.parts for ex in EXCLUDED_DIR_NAMES):
+                            if not ext_clean or item.suffix.lower() == ext_clean:
+                                matches.append({
+                                    "path": str(item.resolve()),
+                                    "name": item.name,
+                                    "extension": item.suffix.lower(),
+                                    "size_bytes": item.stat().st_size if item.exists() else 0,
+                                    "size_str": self.format_size(item.stat().st_size if item.exists() else 0),
+                                    "source": "Spotlight",
+                                    "exists": True
+                                })
+                                if len(matches) >= 8:
+                                    return matches
+            except Exception:
+                pass
+
         for root in COMMON_SEARCH_ROOTS:
             if not root.is_dir():
                 continue
