@@ -1242,15 +1242,13 @@ class JarvisLive:
                 if (send_t and send_t.done() is True) or (recv_t and recv_t.done() is True):
                     session_dead = True
 
-            # If session died while idle or connection closed, reconnect smoothly:
-            if session_dead:
-                print(f"[JARVIS] 🔄 Session died while muted ({muted_duration:.1f}s) — reconnecting with context preserved.")
+            # If muted for a long time (>= 20s) or session died while idle:
+            if muted_duration >= 20.0 or session_dead:
+                print(f"[JARVIS] 🔄 Session refreshed after long mute ({muted_duration:.1f}s) — context preserved.")
                 self.ui.set_state("LISTENING")
                 self._conn_backoff = 0
-                self.request_reconnect(keep_context=True, reason="unmuted with dead session")
+                self.request_reconnect(keep_context=True, reason="unmuted after idle")
             else:
-                # Session is fully alive (keepalive preserved connection) — resume listening immediately
-                print(f"[JARVIS] 🎤 Mic unmuted ({muted_duration:.1f}s) — live session ready, immediately listening.")
                 self.ui.set_state("LISTENING")
         else:
             self._muted_at = now
@@ -1995,7 +1993,14 @@ class JarvisLive:
             while True:
                 msg = await self.out_queue.get()
                 if not self.session:
-                    break
+                    reconnected = False
+                    for _ in range(50):
+                        await asyncio.sleep(0.1)
+                        if self.session:
+                            reconnected = True
+                            break
+                    if not reconnected:
+                        break
                 try:
                     await self.session.send_realtime_input(
                         audio=types.Blob(
