@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# macOS Application Bundle (.app) & DMG Installer Builder for JARVIS Mark-LVII
+# macOS Application Bundle (.app) & DMG Installer Builder for JARVIS Mark-LVIII
 set -e
 
 DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )/.." && pwd )"
@@ -8,7 +8,7 @@ cd "$DIR"
 BUILD_DIR="$DIR/build"
 APP_DIR="$BUILD_DIR/Jarvis.app"
 DMG_ROOT="$BUILD_DIR/dmg_root"
-OUTPUT_DMG="$HOME/Desktop/Jarvis-Mark-LVII.dmg"
+OUTPUT_DMG="$HOME/Desktop/Jarvis-Mark-LVIII.dmg"
 
 echo "=========================================="
 echo "📦 Building JARVIS macOS App & DMG Installer"
@@ -41,9 +41,9 @@ cat <<EOF > "$APP_DIR/Contents/Info.plist"
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>57.9</string>
+    <string>58.0</string>
     <key>CFBundleVersion</key>
-    <string>57.9</string>
+    <string>58.0</string>
     <key>LSMinimumSystemVersion</key>
     <string>12.0</string>
     <key>NSHighResolutionCapable</key>
@@ -98,7 +98,7 @@ ln -s /Applications "$DMG_ROOT/Applications"
 
 echo "💿 Creating DMG Disk Image at: $OUTPUT_DMG..."
 rm -f "$OUTPUT_DMG"
-hdiutil create -volname "JARVIS Mark-LVII" -srcfolder "$DMG_ROOT" -ov -format UDZO "$OUTPUT_DMG"
+hdiutil create -volname "JARVIS Mark-LVIII" -srcfolder "$DMG_ROOT" -ov -format UDZO "$OUTPUT_DMG"
 
 # Eject any transient mounted volumes from creation
 hdiutil info | grep "/Volumes/JARVIS" | awk '{print $1}' | while read -r dev; do

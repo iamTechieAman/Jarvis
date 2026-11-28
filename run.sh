@@ -14,5 +14,5 @@ else
     exit 1
 fi
 
-echo "🚀 Starting JARVIS Mark-LVII..."
+echo "🚀 Starting JARVIS Mark-LVIII..."
 "$PYTHON" main.py "$@"

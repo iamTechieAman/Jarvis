@@ -34,7 +34,7 @@ class CreatorProfile:
     registered_owner: str = "Aman Kumar"
     developer_maintainer: str = "Aman Kumar"
     assistant_name: str = "JARVIS"
-    mark_version: str = "Mark-LVII v57.2 (H3.2)"
+    mark_version: str = "Mark-LVIII v58.0"
     architecture: str = "Apple Silicon Unified Neural Architecture"
     creation_date: str = "2024"
     collaboration_started: str = "November 2024"
