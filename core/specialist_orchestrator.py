@@ -68,6 +68,31 @@ class SpecialistOrchestrator:
         elif domain == "PHILOSOPHER":
             from core.specialists.philosopher_gpt import PhilosopherGPT
             self._specialists[domain] = PhilosopherGPT()
+        elif domain in ("CODING_DEV", "RESEARCH", "SYSADMIN", "CYBERSECURITY", "PRODUCTIVITY", "FILE_DOC", "PERSONAL_MEM"):
+            # Load agent profile handler
+            from pathlib import Path
+            from core.tasks import agents
+            loaded = agents.load([Path("agents")], log=lambda *_: None)
+            profile_name_map = {
+                "CODING_DEV": "coding_dev",
+                "RESEARCH": "researcher",
+                "SYSADMIN": "sysadmin",
+                "CYBERSECURITY": "cybersecurity",
+                "PRODUCTIVITY": "productivity",
+                "FILE_DOC": "file_doc",
+                "PERSONAL_MEM": "personal_mem",
+            }
+            prof_name = profile_name_map.get(domain, "general")
+            prof = loaded.get(prof_name) or agents.FALLBACK
+            
+            class AgentWrapper:
+                def __init__(self, profile):
+                    self.profile = profile
+
+                def query(self, q: str) -> str:
+                    return f"[{self.profile.title}] Ready to execute: '{q}'. Tools: {', '.join(self.profile.tools)}."
+
+            self._specialists[domain] = AgentWrapper(prof)
 
         return self._specialists.get(domain)
 
@@ -111,6 +136,34 @@ class SpecialistOrchestrator:
         # Philosophy
         if any(w in t for w in ["philosophy", "philosophical", "meaning of life", "existential", "stoicism", "free will", "consciousness", "ethics", "moral dilemma", "vedanta", "epistemology"]):
             matched.append("PHILOSOPHER")
+
+        # Coding and Development Specialist
+        if any(w in t for w in ["write code", "fix code", "debug", "refactor", "syntax error", "python script", "javascript", "compile", "unit test", "git commit"]):
+            matched.append("CODING_DEV")
+
+        # Research & Web Search Specialist
+        if any(w in t for w in ["deep research", "literature review", "find sources", "search web for", "market study", "academic paper"]):
+            matched.append("RESEARCH")
+
+        # System Administration Specialist
+        if any(w in t for w in ["system status", "cpu usage", "ram usage", "disk space", "kill process", "network diagnostics", "sysadmin"]):
+            matched.append("SYSADMIN")
+
+        # Cybersecurity Education & Defensive Specialist
+        if any(w in t for w in ["vulnerability", "security audit", "red team", "jailbreak defense", "hmac integrity", "firewall", "cybersecurity"]):
+            matched.append("CYBERSECURITY")
+
+        # Productivity & Task Specialist
+        if any(w in t for w in ["set reminder", "schedule task", "to-do list", "daily routine", "timer for", "remind me"]):
+            matched.append("PRODUCTIVITY")
+
+        # File & Document Specialist
+        if any(w in t for w in ["read pdf", "parse document", "summarize file", "read file", "document studio"]):
+            matched.append("FILE_DOC")
+
+        # Personal Memory Specialist
+        if any(w in t for w in ["what do you remember about me", "recall memory", "forget what i said", "memory provenance", "my preferences"]):
+            matched.append("PERSONAL_MEM")
 
         return matched
 

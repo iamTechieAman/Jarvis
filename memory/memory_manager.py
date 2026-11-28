@@ -44,15 +44,20 @@ PROMPT_INDEX_CHARS = 420
 # with forty stored preferences still gets their sister into the prompt.
 PROMPT_MAX_PER_CATEGORY = 6
 
+# Recognized category partitions in long-term memory
+CATEGORIES = (
+    "identity",
+    "preferences",
+    "projects",
+    "relationships",
+    "wishes",
+    "facts",
+    "task_history",
+    "notes",
+)
+
 def _empty_memory() -> dict:
-    return {
-        "identity":      {},
-        "preferences":   {},
-        "projects":      {},
-        "relationships": {},
-        "wishes":        {},
-        "notes":         {},
-    }
+    return {cat: {} for cat in CATEGORIES}
 
 def load_memory() -> dict:
     if not MEMORY_PATH.exists():
@@ -127,9 +132,35 @@ def save_memory(memory: dict) -> None:
         )
 
 
+# ── Credential and Secret Sanitization Guard ─────────────────────────────────
+# Patterns matching API keys, auth tokens, bearer credentials, and private keys.
+# We strictly sanitize memory inputs so secrets are NEVER permanently stored in
+# unencrypted memory partitions.
+_CREDENTIAL_PATTERNS = [
+    re.compile(r"AIza[0-9A-Za-z-_]{30,45}"),                    # Google API Key
+    re.compile(r"sk-[a-zA-Z0-9]{20,64}"),                     # OpenAI / Anthropic key
+    re.compile(r"gh[pousr]_[A-Za-z0-9_]{36,255}"),             # GitHub personal access tokens
+    re.compile(r"xox[baprs]-[0-9A-Za-z-]{10,72}"),            # Slack tokens
+    re.compile(r"(?:Bearer\s+)[A-Za-z0-9\-_=]+\.[A-Za-z0-9\-_=]+\.?[A-Za-z0-9\-_=]*", re.IGNORECASE), # JWT Bearer
+    re.compile(r"(?:password|passwd|api_key|secret|token)\s*[:=]\s*['\"]?([^\s'\"]{6,})['\"]?", re.IGNORECASE),
+]
+
+
+def sanitize_memory_content(text: str) -> str:
+    """Sanitize any sensitive credentials, tokens, or passwords from string before storage."""
+    if not isinstance(text, str):
+        return str(text) if text is not None else ""
+    cleaned = text
+    for pattern in _CREDENTIAL_PATTERNS:
+        cleaned = pattern.sub("[REDACTED_CREDENTIAL]", cleaned)
+    return cleaned
+
+
 def _truncate_value(val: str) -> str:
-    if isinstance(val, str) and len(val) > MAX_VALUE_LENGTH:
-        return val[:MAX_VALUE_LENGTH].rstrip() + "…"
+    if isinstance(val, str):
+        val = sanitize_memory_content(val)
+        if len(val) > MAX_VALUE_LENGTH:
+            return val[:MAX_VALUE_LENGTH].rstrip() + "…"
     return val
 
 
@@ -184,6 +215,8 @@ _CATEGORY_LABELS = {
     "projects":      "Active projects / goals",
     "relationships": "People in their life",
     "wishes":        "Wishes / plans",
+    "facts":         "User-approved facts & knowledge",
+    "task_history":  "Recent task execution context",
     "notes":         "Notes",
 }
 
@@ -342,15 +375,16 @@ def _score(query_words: list[str], cat: str, key: str, value: str) -> int:
     """Cheap lexical relevance. No embeddings, no network, no model call - this
     runs in well under a millisecond, which is the entire point: recall must
     cost one model round trip, never two."""
+    raw_key = (key or "").lower()
     hay_key = _pretty(key).lower()
     hay_val = value.lower()
     score   = 0
     for w in query_words:
         if not w:
             continue
-        if w == hay_key:
+        if w == raw_key or w == hay_key:
             score += 10
-        elif w in hay_key:
+        elif w in raw_key or w in hay_key:
             score += 6
         if w in hay_val:
             score += 3
@@ -415,11 +449,12 @@ def all_entries_for_ui() -> list[dict]:
     return rows
 
 def remember(key: str, value: str, category: str = "notes") -> str:
-    valid = {"identity", "preferences", "projects", "relationships", "wishes", "notes"}
+    valid = set(CATEGORIES)
     if category not in valid:
         category = "notes"
-    update_memory({category: {key: {"value": value}}})
-    return f"Remembered: {category}/{key} = {value}"
+    sanitized_val = sanitize_memory_content(value)
+    update_memory({category: {key: {"value": sanitized_val}}})
+    return f"Remembered: {category}/{key} = {sanitized_val}"
 
 
 def forget(key: str, category: str = "notes") -> str:
@@ -434,6 +469,119 @@ def forget(key: str, category: str = "notes") -> str:
 
 
 forget_memory = forget
+
+
+def delete_memory_entry(category: str, key: str) -> bool:
+    """Explicitly delete a specific memory entry by category and key. Returns True if deleted."""
+    memory = load_memory()
+    cat = memory.get(category, {})
+    if isinstance(cat, dict) and key in cat:
+        del cat[key]
+        memory[category] = cat
+        save_memory(memory)
+        print(f"[Memory] 🗑️ Explicitly deleted {category}/{key}")
+        return True
+    return False
+
+
+def forget_memory_by_query(query: str) -> int:
+    """Find and purge all memory entries matching query keywords across all categories.
+    Returns the count of deleted entries."""
+    if not query or not query.strip():
+        return 0
+    words = [w for w in re.split(r"[^\w]+", query.lower()) if len(w) > 1]
+    if not words:
+        return 0
+    memory = load_memory()
+    deleted_count = 0
+    for cat in CATEGORIES:
+        items = memory.get(cat, {})
+        if not isinstance(items, dict):
+            continue
+        to_del = []
+        for key, entry in items.items():
+            val = _entry_value(entry)
+            score = _score(words, cat, key, val)
+            if score >= 3:  # Keyword match in key, category, or value
+                to_del.append(key)
+        for k in to_del:
+            del items[k]
+            deleted_count += 1
+            print(f"[Memory] 🗑️ Purged {cat}/{k} matching '{query}'")
+        memory[cat] = items
+    if deleted_count > 0:
+        save_memory(memory)
+    return deleted_count
+
+
+def get_memory_provenance(query: str, is_owner: bool = True) -> list[dict]:
+    """Retrieve matching memories with explainable provenance (score, category, key, updated date)."""
+    if not is_owner:
+        return []
+    memory = load_memory()
+    words = [w for w in re.split(r"[^\w]+", (query or "").lower()) if len(w) > 1]
+    results = []
+    for cat, items in memory.items():
+        if not isinstance(items, dict):
+            continue
+        for key, entry in items.items():
+            val = _entry_value(entry)
+            if not val:
+                continue
+            s = _score(words, cat, key, val) if words else 1
+            if s > 0:
+                results.append({
+                    "category": cat,
+                    "key": key,
+                    "value": val,
+                    "score": s,
+                    "updated": entry.get("updated", "") if isinstance(entry, dict) else "",
+                })
+    results.sort(key=lambda r: (-r["score"], r["category"], r["key"]))
+    return results
+
+
+class ShortTermContext:
+    """Thread-safe ring buffer for the most recent conversation turns and active context.
+    Maintains recency-weighted short term memory isolated per session/speaker."""
+    _instance = None
+    _buffer_lock = Lock()
+
+    def __init__(self, capacity: int = 12):
+        self.capacity = capacity
+        self.history: list[dict] = []
+
+    @classmethod
+    def get_instance(cls):
+        with cls._buffer_lock:
+            if cls._instance is None:
+                cls._instance = ShortTermContext()
+            return cls._instance
+
+    def add_turn(self, role: str, message: str, speaker_id: str = "owner", metadata: dict | None = None) -> None:
+        with self._buffer_lock:
+            sanitized = sanitize_memory_content(message)
+            turn = {
+                "role": role,
+                "content": sanitized,
+                "speaker_id": speaker_id,
+                "timestamp": datetime.now().isoformat(),
+                "metadata": metadata or {},
+            }
+            self.history.append(turn)
+            if len(self.history) > self.capacity:
+                self.history.pop(0)
+
+    def get_recent_turns(self, count: int = 6, speaker_id: str | None = None) -> list[dict]:
+        with self._buffer_lock:
+            if speaker_id:
+                filtered = [t for t in self.history if t.get("speaker_id") == speaker_id]
+                return filtered[-count:]
+            return self.history[-count:]
+
+    def clear(self) -> None:
+        with self._buffer_lock:
+            self.history.clear()
 
 
 # ── Session memory ─────────────────────────────────────────────────────────────

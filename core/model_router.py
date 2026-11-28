@@ -32,6 +32,7 @@ API_KEYS_FILE = CONFIG_DIR / "api_keys.json"
 class OperationMode(str, Enum):
     LOCAL_PRIVATE = "LOCAL_PRIVATE_MODE"
     CLOUD_ASSISTED = "CLOUD_ASSISTED_MODE"
+    ADAPTIVE_SMART = "ADAPTIVE_SMART_MODE"
 
 
 AIMode = OperationMode
@@ -186,7 +187,9 @@ class ModelRouter:
         """
         Routes generation according to active operation mode and personality profile:
           1. LOCAL PRIVATE MODE -> Exclusively on-device LocalAIEngine. Zero network egress.
+             Strict privacy boundary: NEVER sends user prompts to cloud providers.
           2. CLOUD ASSISTED MODE -> Routes to Gemini / 7API / OpenAI with fallback ladder.
+          3. ADAPTIVE SMART MODE -> Prefers local Ollama if healthy, seamlessly falls back to cloud.
         """
         system_prompt = system_override or PROFILE_INSTRUCTIONS.get(
             self._profile.value, PROFILE_INSTRUCTIONS[PersonalityProfile.GENERAL_ASSISTANT.value]
@@ -195,13 +198,28 @@ class ModelRouter:
         # ── 1. LOCAL PRIVATE MODE (Strict On-Device Invariant) ─────────────────
         if self._mode == OperationMode.LOCAL_PRIVATE:
             engine = local_ai_engine.get_local_ai()
+            # Under local private mode, we strictly prohibit any external network calls
             return engine.generate_local(
                 prompt=prompt,
                 system_prompt=system_prompt,
                 max_tokens=max_tokens
             )
 
-        # ── 2. CLOUD ASSISTED MODE ────────────────────────────────────────────
+        # ── 2. ADAPTIVE SMART MODE (Local First, Cloud Fallback) ───────────────
+        if self._mode == OperationMode.ADAPTIVE_SMART:
+            # Check if local Ollama daemon is active and responsive (<500ms)
+            engine = local_ai_engine.get_local_ai()
+            try:
+                r = requests.get(f"{engine._ollama_base_url}/api/tags", timeout=0.5)
+                if r.status_code == 200:
+                    res = engine.generate_local(prompt=prompt, system_prompt=system_prompt, max_tokens=max_tokens)
+                    if res and not res.startswith("[Local AI Error]") and not res.startswith("Local inference server is offline"):
+                        return res
+            except Exception:
+                pass
+            # Fall through to Cloud providers if local is unavailable
+
+        # ── 3. CLOUD ASSISTED MODE ────────────────────────────────────────────
         if self._cloud_provider == "7api" and self._7api_key:
             return self._call_7api(prompt, system_prompt, max_tokens)
         elif self._cloud_provider == "openai" and self._openai_key:
