@@ -71,6 +71,14 @@ def voice_biometrics(parameters: dict, player=None, session_memory=None) -> str:
 
     elif action in ("enroll", "calibrate"):
         # Multi-sample Voice Calibration for Owner
+        from core.owner_session import is_owner_authenticated
+        from core.enrollment_capability import get_enrollment_manager
+        em = get_enrollment_manager()
+        if not is_owner_authenticated() and not em.is_enrollment_authorized("enroll_voice"):
+            ok, auth_msg, _ = em.request_enrollment_capability("JARVIS Voice Biometric Calibration")
+            if not ok:
+                return f"Voice enrollment blocked: {auth_msg}"
+
         import numpy as np
         try:
             import sounddevice as sd
@@ -93,13 +101,12 @@ def voice_biometrics(parameters: dict, player=None, session_memory=None) -> str:
             if not samples:
                 return "The microphone recording was quiet during calibration. Please speak clearly into the microphone and say 'Calibrate my voice' again."
 
-            pin = parameters.get("pin")
             res = identity_engine.enroll_owner_profile(
                 name=owner,
                 samples=samples,
-                pin=pin,
                 sample_rate=sr
             )
+            em.consume_capability()
         except Exception as e:
             return f"Voice calibration encountered an issue: {e}. Please ensure microphone access is active."
 
@@ -181,3 +188,6 @@ TOOL = {
     },
     "handler": voice_biometrics,
 }
+
+run = voice_biometrics
+

@@ -35,6 +35,7 @@ class TestBiometricRecovery(unittest.TestCase):
     def tearDown(self):
         if self._auth_backup is not None and self._auth_file is not None:
             self._auth_file.write_bytes(self._auth_backup)
+            self.osm._load_credentials()
         self.osm.end_session()
 
     def test_01_console_authorization(self):

@@ -46,14 +46,16 @@ class BiometricRecoveryCeremony:
         MEMORY_DIR.mkdir(parents=True, exist_ok=True)
 
     def verify_console_authorization(self) -> Tuple[bool, str]:
-        """Verifies that the process is executing on the physical console under authorized user."""
-        try:
-            user = subprocess.check_output(["id", "-un"]).decode().strip()
-            if user not in ("amankumar", "root"):
-                return False, f"Unauthorized console user: '{user}'. Physical recovery requires 'amankumar'."
-            return True, f"Physical console authorized for user '{user}'."
-        except Exception as e:
-            return False, f"Console authorization check failed: {e}"
+        """
+        Verifies authorization via native macOS authentication (Touch ID / system credentials)
+        and validates local console user identity.
+        """
+        from core.enrollment_capability import get_enrollment_manager
+        em = get_enrollment_manager()
+        ok, msg, _ = em.request_enrollment_capability("JARVIS Owner Biometric Recovery Ceremony")
+        if not ok:
+            return False, msg
+        return True, msg
 
     def backup_legacy_credentials(self) -> Tuple[bool, str]:
         """Archives all existing authentication and identity artifacts safely into a backup folder."""

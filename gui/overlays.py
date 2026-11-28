@@ -1983,62 +1983,215 @@ class RemoteKeyOverlay(QWidget):
         self.closed.emit()
 
 
+class _EnrollmentWorker(QThread):
+    step_updated = pyqtSignal(str, str)
+    finished_result = pyqtSignal(bool, str)
+
+    def __init__(self, action: str = "enroll_all", owner_name: str = "Aman Kumar", parent=None):
+        super().__init__(parent)
+        self.action = action  # "enroll_all", "enroll_face", "enroll_voice"
+        self.owner_name = owner_name
+
+    def run(self):
+        self.step_updated.emit("MACOS AUTHENTICATION REQUIRED", "#38BDF8")
+        try:
+            from core.enrollment_capability import get_enrollment_manager
+            from core.dual_biometric import get_dual_biometric_engine
+            import cv2
+            import sounddevice as sd
+
+            em = get_enrollment_manager()
+            ok, msg, cap = em.request_enrollment_capability(
+                reason="JARVIS requires authentication to enroll owner biometrics."
+            )
+            if not ok:
+                self.step_updated.emit("ACCESS DENIED (macOS Auth Failed)", C.RED)
+                self.finished_result.emit(False, f"macOS authentication failed: {msg}")
+                return
+
+            self.step_updated.emit("ENROLLMENT AUTHORIZED", C.GREEN)
+            time.sleep(0.3)
+
+            engine = get_dual_biometric_engine()
+
+            # Face enrollment if enroll_all or enroll_face
+            if self.action in ("enroll_all", "enroll_face"):
+                self.step_updated.emit("CAPTURING FACE", "#38BDF8")
+                cap_cam = cv2.VideoCapture(0)
+                frames = []
+                if cap_cam.isOpened():
+                    try:
+                        for _ in range(3):
+                            cap_cam.read()
+                            time.sleep(0.03)
+                        for _ in range(10):
+                            ret, frame = cap_cam.read()
+                            if ret and frame is not None:
+                                frames.append(frame)
+                            time.sleep(0.05)
+                    finally:
+                        cap_cam.release()
+
+                if not frames:
+                    em.revoke_capability()
+                    self.step_updated.emit("ACCESS DENIED (Camera Unavailable)", C.RED)
+                    self.finished_result.emit(False, "Camera device 0 unavailable for face enrollment.")
+                    return
+
+                self.step_updated.emit("VERIFYING FACE LIVENESS", "#38BDF8")
+                time.sleep(0.3)
+                ok_f, msg_f = engine.enroll_face_sample(frames, owner_name=self.owner_name)
+                if not ok_f:
+                    em.revoke_capability()
+                    self.step_updated.emit(f"ACCESS DENIED ({msg_f})", C.RED)
+                    self.finished_result.emit(False, msg_f)
+                    return
+
+            # Voice enrollment if enroll_all or enroll_voice
+            if self.action in ("enroll_all", "enroll_voice"):
+                self.step_updated.emit("CAPTURING VOICE", "#38BDF8")
+                sr = 16000
+                audio = None
+                try:
+                    rec = sd.rec(int(2.5 * sr), samplerate=sr, channels=1, dtype="float32")
+                    sd.wait()
+                    audio = rec.flatten()
+                except Exception as e:
+                    em.revoke_capability()
+                    self.step_updated.emit(f"ACCESS DENIED (Mic Error: {e})", C.RED)
+                    self.finished_result.emit(False, f"Microphone error: {e}")
+                    return
+
+                if audio is None or len(audio) < sr:
+                    em.revoke_capability()
+                    self.step_updated.emit("ACCESS DENIED (Audio Too Short)", C.RED)
+                    self.finished_result.emit(False, "Audio capture duration insufficient.")
+                    return
+
+                self.step_updated.emit("VALIDATING VOICE", "#38BDF8")
+                time.sleep(0.3)
+                ok_v, msg_v = engine.enroll_voice_sample(audio, sample_rate=sr, owner_name=self.owner_name)
+                if not ok_v:
+                    em.revoke_capability()
+                    self.step_updated.emit(f"ACCESS DENIED ({msg_v})", C.RED)
+                    self.finished_result.emit(False, msg_v)
+                    return
+
+            self.step_updated.emit("SAVING PROFILES", "#38BDF8")
+            time.sleep(0.2)
+            em.consume_capability()
+
+            # KEEP OWNER LOCKED: fresh dual biometric verification required to unlock
+            self.step_updated.emit("OWNER VERIFICATION REQUIRED", "#F59E0B")
+            self.finished_result.emit(True, "Biometrics enrolled successfully. Fresh dual biometric verification required to unlock Owner Mode.")
+
+        except Exception as e:
+            try:
+                from core.enrollment_capability import get_enrollment_manager
+                get_enrollment_manager().revoke_capability()
+            except Exception:
+                pass
+            self.step_updated.emit(f"ACCESS DENIED ({e})", C.RED)
+            self.finished_result.emit(False, str(e))
+
+
 class _LiveBiometricWorker(QThread):
     step_updated = pyqtSignal(str, str)
     finished_result = pyqtSignal(bool, str)
 
+    def __init__(self, mode: str = "both", parent=None):
+        super().__init__(parent)
+        self.mode = mode  # "both", "face", "voice"
+
     def run(self):
-        self.step_updated.emit("CAMERA INITIALIZING", "#38BDF8")
         try:
             import cv2
             import sounddevice as sd
             from core.dual_biometric import get_dual_biometric_engine
-
-            cap = cv2.VideoCapture(0)
-            frames = []
-            if cap.isOpened():
-                try:
-                    for _ in range(3):
-                        cap.read()
-                        time.sleep(0.03)
-                    for _ in range(8):
-                        ret, frame = cap.read()
-                        if ret and frame is not None:
-                            frames.append(frame)
-                        time.sleep(0.06)
-                finally:
-                    cap.release()
-
-            if frames:
-                self.step_updated.emit("FACE DETECTED", "#38BDF8")
-            else:
-                self.step_updated.emit("ACCESS DENIED (Camera Unavailable)", C.RED)
-                self.finished_result.emit(False, "Camera device 0 unavailable.")
-                return
-
-            sr = 16000
-            try:
-                rec = sd.rec(int(1.5 * sr), samplerate=sr, channels=1, dtype="float32")
-                sd.wait()
-                audio = rec.flatten()
-            except Exception:
-                audio = None
+            from core.owner_session import get_owner_session
+            from core.face_engine import get_face_engine
+            from core import identity_engine
 
             engine = get_dual_biometric_engine()
-            res = engine.verify_dual_biometrics(camera_frames=frames, voice_audio=audio, sample_rate=sr)
+            frames = None
+            audio = None
+            sr = 16000
 
-            if res.face_score >= 0.78:
-                self.step_updated.emit("FACE VERIFIED", "#38BDF8")
-            if res.voice_score >= 0.78:
-                self.step_updated.emit("VOICE VERIFIED", "#38BDF8")
+            if self.mode in ("both", "face"):
+                self.step_updated.emit("CAMERA INITIALIZING", "#38BDF8")
+                cap = cv2.VideoCapture(0)
+                captured_frames = []
+                if cap.isOpened():
+                    try:
+                        for _ in range(3):
+                            cap.read()
+                            time.sleep(0.03)
+                        for _ in range(8):
+                            ret, frame = cap.read()
+                            if ret and frame is not None:
+                                captured_frames.append(frame)
+                            time.sleep(0.06)
+                    finally:
+                        cap.release()
 
-            if res.is_authenticated:
-                self.step_updated.emit("🟢 OWNER VERIFIED", C.GREEN)
-                self.finished_result.emit(True, "Dual biometrics verified successfully.")
-            else:
-                reason = res.reasons[0] if res.reasons else "Verification failed"
-                self.step_updated.emit(f"🔴 ACCESS DENIED ({reason})", C.RED)
-                self.finished_result.emit(False, reason)
+                if captured_frames:
+                    frames = captured_frames
+                    self.step_updated.emit("FACE DETECTED", "#38BDF8")
+                else:
+                    self.step_updated.emit("ACCESS DENIED (Camera Unavailable)", C.RED)
+                    self.finished_result.emit(False, "Camera device 0 unavailable.")
+                    return
+
+            if self.mode in ("both", "voice"):
+                self.step_updated.emit("RECORDING VOICE", "#38BDF8")
+                try:
+                    rec = sd.rec(int(1.5 * sr), samplerate=sr, channels=1, dtype="float32")
+                    sd.wait()
+                    audio = rec.flatten()
+                except Exception as e:
+                    self.step_updated.emit(f"ACCESS DENIED (Mic Error: {e})", C.RED)
+                    self.finished_result.emit(False, f"Microphone error: {e}")
+                    return
+
+            if self.mode == "face":
+                fe = get_face_engine()
+                face_res = fe.verify_face_liveness(frames)
+                if face_res.matched and face_res.liveness_passed:
+                    self.step_updated.emit("FACE VERIFIED (Owner Locked: Voice Needed)", "#F59E0B")
+                    self.finished_result.emit(False, "Face verified. Dual biometrics (Voice also) required to unlock Owner Mode.")
+                else:
+                    reason = face_res.rejection_reason or "Face verification failed"
+                    self.step_updated.emit(f"🔴 FACE DENIED ({reason})", C.RED)
+                    self.finished_result.emit(False, reason)
+
+            elif self.mode == "voice":
+                voice_match, voice_score, v_reason = identity_engine.verify_owner_voice(audio, sr)
+                if voice_match:
+                    self.step_updated.emit("VOICE VERIFIED (Owner Locked: Face Needed)", "#F59E0B")
+                    self.finished_result.emit(False, "Voice verified. Dual biometrics (Face also) required to unlock Owner Mode.")
+                else:
+                    self.step_updated.emit(f"🔴 VOICE DENIED ({v_reason})", C.RED)
+                    self.finished_result.emit(False, v_reason)
+
+            else:  # mode == "both"
+                res = engine.verify_dual_biometrics(camera_frames=frames, voice_audio=audio, sample_rate=sr)
+
+                if res.face_passed:
+                    self.step_updated.emit("FACE VERIFIED", "#38BDF8")
+                if res.voice_passed:
+                    self.step_updated.emit("VOICE VERIFIED", "#38BDF8")
+
+                if res.success:
+                    osm = get_owner_session()
+                    combined_score = (res.face_confidence + res.voice_confidence) / 2.0
+                    osm.authenticate_owner(auth_method="DUAL_BIOMETRIC", confidence=combined_score, owner_name=res.owner_name or "Aman Kumar")
+                    self.step_updated.emit("🟢 OWNER VERIFIED", C.GREEN)
+                    self.finished_result.emit(True, "Dual biometrics verified successfully. Owner session activated.")
+                else:
+                    reason = res.failure_reasons[0] if res.failure_reasons else "Verification failed"
+                    self.step_updated.emit(f"🔴 ACCESS DENIED ({reason})", C.RED)
+                    self.finished_result.emit(False, reason)
+
         except Exception as e:
             self.step_updated.emit(f"🔴 ACCESS DENIED ({e})", C.RED)
             self.finished_result.emit(False, str(e))
@@ -2048,7 +2201,7 @@ class IdentityAuthOverlay(_HudOverlay):
     """Owner Identity, Multi-Layer Biometrics & Permissions Management Overlay."""
 
     closed = pyqtSignal()
-    _OW = 540
+    _OW = 580
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -2065,6 +2218,7 @@ class IdentityAuthOverlay(_HudOverlay):
         self._lay.setContentsMargins(20, 16, 20, 16)
         self._lay.setSpacing(10)
         self._worker = None
+        self._action_btns = []
         self._rebuild()
 
     def _clear_layout(self):
@@ -2226,7 +2380,7 @@ class IdentityAuthOverlay(_HudOverlay):
 
         auth_scroll = QScrollArea()
         auth_scroll.setWidgetResizable(True)
-        auth_scroll.setFixedHeight(90)
+        auth_scroll.setFixedHeight(75)
         auth_scroll.setStyleSheet(f"QScrollArea {{ background: transparent; border: 1px solid {C.BORDER}; border-radius: 4px; }}")
         auth_inner = QWidget()
         auth_inner.setStyleSheet("background: transparent;")
@@ -2249,40 +2403,142 @@ class IdentityAuthOverlay(_HudOverlay):
         auth_scroll.setWidget(auth_inner)
         self._lay.addWidget(auth_scroll)
 
-        # Bottom Buttons
-        btn_row = QHBoxLayout()
-        btn_row.setSpacing(8)
+        # Action Group 1: Enrollment
+        enr_sec = QFrame()
+        enr_sec.setStyleSheet(f"background: {C.PANEL}; border: 1px solid {C.BORDER}; border-radius: 6px; padding: 6px;")
+        enr_lay = QVBoxLayout(enr_sec)
+        enr_lay.setContentsMargins(8, 6, 8, 6)
+        enr_lay.setSpacing(6)
 
-        self._verify_btn = QPushButton("⚡ Verify Live Biometrics")
-        self._verify_btn.setFont(px_font(10, QFont.Weight.Bold))
-        self._verify_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._verify_btn.setStyleSheet(f"background: {C.PANEL}; color: {C.PRI}; border: 1px solid {C.BORDER}; border-radius: 4px; padding: 5px 12px;")
-        self._verify_btn.clicked.connect(self._start_live_verification)
-        btn_row.addWidget(self._verify_btn)
+        enr_hdr = QLabel("🔑  BIOMETRIC ENROLLMENT (REQUIRES MACOS AUTH)")
+        enr_hdr.setFont(px_font(9, QFont.Weight.Bold))
+        enr_hdr.setStyleSheet(f"color: {C.PRI}; background: transparent; letter-spacing: 0.5px;")
+        enr_lay.addWidget(enr_hdr)
+
+        enr_row = QHBoxLayout()
+        enr_row.setSpacing(6)
+
+        self._btn_enroll_all = QPushButton("👤 Enroll New Owner")
+        self._btn_enroll_face = QPushButton("📷 Re-enroll Face")
+        self._btn_enroll_voice = QPushButton("🎙️ Re-enroll Voice")
+
+        for b in (self._btn_enroll_all, self._btn_enroll_face, self._btn_enroll_voice):
+            b.setFont(px_font(9, QFont.Weight.Bold))
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setStyleSheet(f"background: {C.PANEL2}; color: {C.TEXT}; border: 1px solid {C.BORDER}; border-radius: 4px; padding: 5px 8px;")
+            enr_row.addWidget(b)
+
+        self._btn_enroll_all.clicked.connect(lambda: self._start_enrollment("enroll_all"))
+        self._btn_enroll_face.clicked.connect(lambda: self._start_enrollment("enroll_face"))
+        self._btn_enroll_voice.clicked.connect(lambda: self._start_enrollment("enroll_voice"))
+        enr_lay.addLayout(enr_row)
+        self._lay.addWidget(enr_sec)
+
+        # Action Group 2: Live Verification
+        ver_sec = QFrame()
+        ver_sec.setStyleSheet(f"background: {C.PANEL}; border: 1px solid {C.BORDER}; border-radius: 6px; padding: 6px;")
+        ver_lay = QVBoxLayout(ver_sec)
+        ver_lay.setContentsMargins(8, 6, 8, 6)
+        ver_lay.setSpacing(6)
+
+        ver_hdr = QLabel("⚡  LIVE BIOMETRIC VERIFICATION")
+        ver_hdr.setFont(px_font(9, QFont.Weight.Bold))
+        ver_hdr.setStyleSheet(f"color: {C.PRI}; background: transparent; letter-spacing: 0.5px;")
+        ver_lay.addWidget(ver_hdr)
+
+        ver_row = QHBoxLayout()
+        ver_row.setSpacing(6)
+
+        self._btn_verify_both = QPushButton("⚡ Verify Both (Unlock)")
+        self._btn_verify_face = QPushButton("📷 Verify Face")
+        self._btn_verify_voice = QPushButton("🎙️ Verify Voice")
+        self._verify_btn = self._btn_verify_both
+
+        self._btn_verify_both.setStyleSheet(f"background: {C.PRI_GHO}; color: {C.PRI}; border: 1px solid {C.PRI}; border-radius: 4px; padding: 5px 8px;")
+        for b in (self._btn_verify_face, self._btn_verify_voice):
+            b.setStyleSheet(f"background: {C.PANEL2}; color: {C.TEXT_MED}; border: 1px solid {C.BORDER}; border-radius: 4px; padding: 5px 8px;")
+
+        for b in (self._btn_verify_both, self._btn_verify_face, self._btn_verify_voice):
+            b.setFont(px_font(9, QFont.Weight.Bold))
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            ver_row.addWidget(b)
+
+        self._btn_verify_both.clicked.connect(lambda: self._start_live_verification("both"))
+        self._btn_verify_face.clicked.connect(lambda: self._start_live_verification("face"))
+        self._btn_verify_voice.clicked.connect(lambda: self._start_live_verification("voice"))
+        ver_lay.addLayout(ver_row)
+        self._lay.addWidget(ver_sec)
+
+        # Action Group 3: Control Buttons
+        ctl_row = QHBoxLayout()
+        ctl_row.setSpacing(8)
+
+        self._lock_btn = QPushButton("🔒 Lock JARVIS")
+        self._lock_btn.setFont(px_font(9.5, QFont.Weight.Bold))
+        self._lock_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._lock_btn.setStyleSheet(f"background: {C.PANEL}; color: #F59E0B; border: 1px solid {C.BORDER}; border-radius: 4px; padding: 5px 12px;")
+        self._lock_btn.clicked.connect(self._lock_jarvis)
+        ctl_row.addWidget(self._lock_btn)
 
         audit_btn = QPushButton("📋 View Audit Log")
-        audit_btn.setFont(px_font(10, QFont.Weight.Bold))
+        audit_btn.setFont(px_font(9.5, QFont.Weight.Bold))
         audit_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         audit_btn.setStyleSheet(f"background: {C.PANEL}; color: {C.TEXT_MED}; border: 1px solid {C.BORDER}; border-radius: 4px; padding: 5px 12px;")
         audit_btn.clicked.connect(self._show_audit_log)
-        btn_row.addWidget(audit_btn)
+        ctl_row.addWidget(audit_btn)
 
-        btn_row.addStretch()
+        ctl_row.addStretch()
 
         done_btn = QPushButton("Done")
-        done_btn.setFont(px_font(10, QFont.Weight.Bold))
+        done_btn.setFont(px_font(9.5, QFont.Weight.Bold))
         done_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        done_btn.setStyleSheet(f"background: {C.PRI}; color: {C.WHITE}; border: none; border-radius: 4px; padding: 5px 16px;")
+        done_btn.setStyleSheet(f"background: {C.PRI}; color: {C.WHITE}; border: none; border-radius: 4px; padding: 5px 18px;")
         done_btn.clicked.connect(self._do_close)
-        btn_row.addWidget(done_btn)
-        self._lay.addLayout(btn_row)
+        ctl_row.addWidget(done_btn)
+        self._lay.addLayout(ctl_row)
 
-    def _start_live_verification(self):
-        self._verify_btn.setEnabled(False)
-        self._worker = _LiveBiometricWorker()
+        self._action_btns = [
+            self._btn_enroll_all, self._btn_enroll_face, self._btn_enroll_voice,
+            self._btn_verify_both, self._btn_verify_face, self._btn_verify_voice,
+            self._lock_btn
+        ]
+
+    def _set_actions_enabled(self, enabled: bool):
+        for b in getattr(self, "_action_btns", []):
+            try:
+                b.setEnabled(enabled)
+            except Exception:
+                pass
+
+    def _start_enrollment(self, action: str):
+        self._set_actions_enabled(False)
+        self._worker = _EnrollmentWorker(action=action)
         self._worker.step_updated.connect(self._on_worker_step)
         self._worker.finished_result.connect(self._on_worker_finished)
         self._worker.start()
+
+    def _start_live_verification(self, mode: str = "both"):
+        self._set_actions_enabled(False)
+        self._worker = _LiveBiometricWorker(mode=mode)
+        self._worker.step_updated.connect(self._on_worker_step)
+        self._worker.finished_result.connect(self._on_worker_finished)
+        self._worker.start()
+
+    def _lock_jarvis(self):
+        try:
+            from core.owner_session import get_owner_session
+            get_owner_session().end_session()
+        except Exception:
+            pass
+        if hasattr(self, "_status_badge_lbl") and self._status_badge_lbl is not None:
+            self._status_badge_lbl.setText("⚪ STANDBY (Locked by User)")
+            self._status_badge_lbl.setStyleSheet(f"color: {C.PRI}; background: transparent;")
+        if hasattr(self, "_diag_lbl") and self._diag_lbl is not None:
+            self._diag_lbl.setText("Session: STANDBY (Locked)")
+            self._diag_lbl.setStyleSheet(f"color: {C.ACC}; background: transparent;")
+        p = self.window()
+        if hasattr(p, "write_log"):
+            p.write_log("SYS: Owner session locked by user. Standing by.")
 
     def _on_worker_step(self, text: str, color: str):
         if hasattr(self, "_status_badge_lbl") and self._status_badge_lbl is not None:
@@ -2290,18 +2546,49 @@ class IdentityAuthOverlay(_HudOverlay):
             self._status_badge_lbl.setStyleSheet(f"color: {color}; background: transparent;")
 
     def _on_worker_finished(self, success: bool, reason: str):
-        if hasattr(self, "_verify_btn") and self._verify_btn is not None:
-            self._verify_btn.setEnabled(True)
+        self._set_actions_enabled(True)
         p = self.window()
         if success:
             if hasattr(p, "write_log"):
-                p.write_log("SYS: Live dual biometrics verified. Owner mode granted.")
-            if hasattr(self, "_diag_lbl") and self._diag_lbl is not None:
-                self._diag_lbl.setText("Session: ACTIVE (900s remaining)")
-                self._diag_lbl.setStyleSheet(f"color: {C.GREEN}; background: transparent;")
+                p.write_log(f"SYS: {reason}")
+            try:
+                from core.owner_session import get_owner_session
+                osm = get_owner_session()
+                if osm.is_owner_session_active():
+                    if hasattr(self, "_diag_lbl") and self._diag_lbl is not None:
+                        self._diag_lbl.setText("Session: ACTIVE (900s remaining)")
+                        self._diag_lbl.setStyleSheet(f"color: {C.GREEN}; background: transparent;")
+                    if hasattr(self, "_status_badge_lbl") and self._status_badge_lbl is not None:
+                        self._status_badge_lbl.setText("🟢 OWNER VERIFIED")
+                        self._status_badge_lbl.setStyleSheet(f"color: {C.GREEN}; background: transparent;")
+            except Exception:
+                pass
         else:
             if hasattr(p, "write_log"):
-                p.write_log(f"SYS: Live biometric verification denied: {reason}")
+                p.write_log(f"SYS: Authentication status: {reason}")
+
+    def _show_audit_log(self):
+        log_path = Path(__file__).resolve().parent.parent / "memory" / "permission_audit.jsonl"
+        content = "No audit log entries recorded yet."
+        if log_path.is_file():
+            try:
+                lines = log_path.read_text(encoding="utf-8").strip().splitlines()
+                if lines:
+                    recent = lines[-12:]
+                    content = "\n".join(recent)
+            except Exception as e:
+                content = f"Error reading audit log: {e}"
+        p = self.window()
+        if hasattr(p, "show_content"):
+            p.show_content("JARVIS H3.0 Security & Permission Audit Log", f"```json\n{content}\n```")
+        self._do_close()
+
+    def _do_close(self):
+        if self._worker is not None and self._worker.isRunning():
+            self._worker.quit()
+            self._worker.wait(500)
+        self.hide()
+        self.closed.emit()
 
     def _show_audit_log(self):
         log_path = Path(__file__).resolve().parent.parent / "memory" / "permission_audit.jsonl"

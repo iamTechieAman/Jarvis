@@ -447,6 +447,18 @@ def check_permission(
                 _log_audit("CHECK_PERM", speaker_name, action_name, True, "Authorized capability granted")
                 return True, "Authorized person granted."
 
+    # 3b. Restricted ENROLLMENT_AUTHORIZED Capability Check
+    # Strictly gated for biometric enrollment & recovery; never authorizes personal data or system controls
+    if action_name in ("voice_biometrics", "adaptive_identity", "biometric_recovery"):
+        try:
+            from core.enrollment_capability import get_enrollment_manager
+            em = get_enrollment_manager()
+            if em.is_enrollment_authorized("biometric_recovery"):
+                _log_audit("CHECK_PERM", speaker_name, action_name, True, "Restricted ENROLLMENT_AUTHORIZED granted")
+                return True, "Enrollment authorized via native macOS authentication."
+        except Exception:
+            pass
+
     # 4. Guest / Unknown person requesting privileged actions
     _log_audit("CHECK_PERM", speaker_name, action_name, False, f"Denied {tier_str} action to {speaker_auth_state}")
     return False, "Sorry, owner authorization is required for this operation."

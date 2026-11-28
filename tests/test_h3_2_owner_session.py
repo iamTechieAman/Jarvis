@@ -26,6 +26,7 @@ class TestOwnerSession(unittest.TestCase):
     def tearDown(self):
         if self._auth_backup is not None and self._auth_file is not None:
             self._auth_file.write_bytes(self._auth_backup)
+            self.mgr._load_credentials()
         self.mgr.revoke_session()
 
     def test_01_session_lifecycle(self):
