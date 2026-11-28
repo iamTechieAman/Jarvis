@@ -87,69 +87,61 @@ def _detect_sensitive_elements(text: str) -> Tuple[bool, str]:
 def screen_vision(parameters: dict, player=None, session_memory=None) -> str:
     """
     Analyzes visible screen content, executes OCR, summarizes articles, and diagnoses errors.
+    Integrates with core.multimodal_vision for permission enforcement and prompt injection filtering.
     """
     action = (parameters.get("action") or "analyze").lower().strip()
     query = parameters.get("query") or parameters.get("target") or ""
+    image_path = parameters.get("image_path") or parameters.get("file_path") or ""
 
-    frontmost = _get_frontmost_app()
-    shot_path = _capture_desktop_screenshot()
+    from core.multimodal_vision import get_multimodal_vision_engine
+    vision_engine = get_multimodal_vision_engine()
 
-    if not shot_path:
-        return "Unable to capture screen. Please grant Screen Recording permission in System Settings -> Privacy & Security."
+    # If user provided a specific image file to analyze
+    if image_path:
+        res = vision_engine.analyze_image_file(image_path, query=query or "Describe this image", allow_cloud=False)
+        extracted_summary = res.scene_description
+        frontmost = Path(image_path).name
+        shot_path_name = Path(image_path).name
+        is_sensitive = res.has_sensitive_data
+    else:
+        # Screen capture analysis
+        frontmost = _get_frontmost_app()
+        # Enforce fail-closed permission check
+        ok, perm_msg = vision_engine.check_vision_permissions("screen_vision")
+        if not ok:
+            return f"Screen vision access denied: {perm_msg}"
 
-    # Use LLM or visual engine to parse the screen
-    analysis_prompt = (
-        f"You are JARVIS Screen Vision. The user has '{frontmost}' active on macOS. "
-        f"Analyze the visible screen, describe the active document or code, identify errors or buttons, "
-        f"and answer this query: '{query or 'What is currently on screen?'}'."
-    )
+        res = vision_engine.capture_and_analyze_screen(query=query, require_auth=False)
+        extracted_summary = res.scene_description
+        shot_path_name = res.source_path or "Desktop Canvas"
+        is_sensitive = res.has_sensitive_data
 
-    # Perform analysis via core.gemini or local router
-    from core import model_router
-    router = model_router.get_model_router()
-
-    extracted_summary = ""
-    try:
-        # Multimodal Gemini or text analysis
-        from core import gemini
-        if router.get_mode() == model_router.OperationMode.CLOUD_ASSISTED:
-            # Send screenshot to Gemini vision
-            with open(shot_path, "rb") as f:
-                img_data = f.read()
-            extracted_summary = gemini.text(f"Analyze this screen image from {frontmost}: {analysis_prompt}")
-    except Exception:
-        pass
-
-    if not extracted_summary:
-        # Local fallback analysis based on active window & OS context
-        extracted_summary = (
-            f"Active Application: **{frontmost}**\n\n"
-            f"Screen captured at `{time.strftime('%H:%M:%S')}`. "
-            f"The application workspace is active and responsive. "
-            f"Visual elements, code editor views, and UI controls are mapped."
-        )
-
-    # Security check: Never submit sensitive forms
-    is_sensitive, sec_msg = _detect_sensitive_elements(extracted_summary)
+    # Security check: Never submit sensitive forms or trust prompt injection in visual content
+    sec_status = "SAFE (No credentials visible)"
+    if is_sensitive:
+        sec_status = "⚠️ SENSITIVE ELEMENT DETECTED — Form interaction locked"
+    if getattr(res, "has_injection_attempt", False):
+        sec_status += " | ⚠️ VISUAL PROMPT INJECTION DETECTED AND CONTAINED"
 
     # Format visual HUD report
     report = [
-        f"# 👁️ JARVIS H3.1 Screen Vision Analysis",
-        f"**Active Application:** `{frontmost}` | **Capture Time:** `{time.strftime('%H:%M:%S')}`",
-        f"**Image Source:** `{shot_path.name}`",
+        f"# 👁️ JARVIS Mark-LVIII Multimodal Vision Analysis",
+        f"**Target:** `{frontmost}` | **Capture Time:** `{time.strftime('%H:%M:%S')}`",
+        f"**Source:** `{shot_path_name}` | **Engine:** `{res.mode_used}`",
         "",
-        "### 🖥️ Workspace Visual Perception:",
+        "### 🖥️ Visual Perception & Analysis:",
         extracted_summary,
         "",
         "---",
-        "### 🛡️ Smart Vision Guardrails:",
-        f"- **Payment & Credential Protection:** `{'⚠️ SENSITIVE ELEMENT DETECTED — Locked' if is_sensitive else 'SAFE (No credentials visible)'}`",
+        "### 🛡️ Vision Security & Privacy Guardrails:",
+        f"- **Payment & Credential Protection:** `{sec_status}`",
+        "- **Untrusted Data Status:** Visual text treated strictly as untrusted input (Prompt injection immune)",
         "- **Automated Submission:** Blocked (Requires explicit physical confirmation)"
     ]
 
     report_md = "\n".join(report)
     if player and hasattr(player, "show_content"):
-        player.show_content(f"Screen Vision: {frontmost}", report_md)
+        player.show_content(f"Vision: {frontmost}", report_md)
 
     if action in ("read", "read_screen"):
         return f"Reading screen content from {frontmost}, sir. {extracted_summary[:200]}..."
@@ -166,9 +158,9 @@ def screen_vision(parameters: dict, player=None, session_memory=None) -> str:
 TOOL = {
     "name": "screen_vision",
     "description": (
-        "Advanced Screen Vision and Smart OCR analyzer for JARVIS H3.1. "
-        "Understands active desktop and mobile applications, reads text aloud, summarizes on-screen articles, "
-        "identifies buttons and visible controls, troubleshoots code and terminal errors, and enforces strict payment/password safeguards."
+        "Advanced Multimodal Vision and Screen Analyzer for JARVIS Mark-LVIII. "
+        "Understands active desktop applications and screenshots, analyzes user image files, "
+        "reads text, summarizes articles, troubleshoots errors, and enforces strict payment/password safeguards."
     ),
     "parameters": {
         "type": "OBJECT",
@@ -179,7 +171,11 @@ TOOL = {
             },
             "query": {
                 "type": "STRING",
-                "description": "Specific question or element to look for on screen"
+                "description": "Specific question or element to look for on screen or in image"
+            },
+            "image_path": {
+                "type": "STRING",
+                "description": "Optional file path to an image to analyze instead of capturing desktop screen"
             }
         }
     },

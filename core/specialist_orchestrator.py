@@ -68,6 +68,16 @@ class SpecialistOrchestrator:
         elif domain == "PHILOSOPHER":
             from core.specialists.philosopher_gpt import PhilosopherGPT
             self._specialists[domain] = PhilosopherGPT()
+        elif domain == "VISION":
+            from core.multimodal_vision import get_multimodal_vision_engine
+
+            class VisionWrapper:
+                def query(self, q: str) -> str:
+                    engine = get_multimodal_vision_engine()
+                    res = engine.capture_and_analyze_screen(query=q)
+                    return f"[Multimodal Vision Specialist] {res.scene_description}"
+
+            self._specialists[domain] = VisionWrapper()
         elif domain in ("CODING_DEV", "RESEARCH", "SYSADMIN", "CYBERSECURITY", "PRODUCTIVITY", "FILE_DOC", "PERSONAL_MEM"):
             # Load agent profile handler
             from pathlib import Path
@@ -164,6 +174,10 @@ class SpecialistOrchestrator:
         # Personal Memory Specialist
         if any(w in t for w in ["what do you remember about me", "recall memory", "forget what i said", "memory provenance", "my preferences"]):
             matched.append("PERSONAL_MEM")
+
+        # Multimodal Vision & Screen Intelligence Specialist
+        if any(w in t for w in ["what's on my screen", "what is on my screen", "explain my screen", "analyze screenshot", "look at this image", "describe image", "read text on screen", "troubleshoot error on screen", "screen vision"]):
+            matched.append("VISION")
 
         return matched
 
