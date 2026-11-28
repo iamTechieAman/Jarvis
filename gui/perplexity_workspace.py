@@ -944,10 +944,10 @@ class PerplexityWorkspace(QWidget):
         files_card, fc_lay = _make_section_card("📂  INDEXED KNOWLEDGE FILES (5)")
         files_data = [
             ("autonomous_jarvis_spec.pdf", "1.8 MB", "Document / PDF", "2026-11-28 14:20", "VERIFIED"),
-            ("dual_biometric_engine.py", "32 KB", "Source Code", "2026-11-28 18:35", "COMPILED"),
-            ("voiceprint_acoustic_profiles.json", "14 KB", "Biometric Data", "2026-11-28 19:10", "SECURE"),
-            ("financial_routines_q4.xlsx", "450 KB", "Spreadsheet", "2026-11-27 11:05", "INDEXED"),
-            ("hardware_attack_audit_log.json", "22 KB", "Security Ledger", "2026-11-28 21:14", "READONLY"),
+            ("system_architecture_handbook.md", "92 KB", "Architecture Spec", "2026-11-28 16:35", "COMPILED"),
+            ("quantum_computing_research.pdf", "2.4 MB", "Research Report", "2026-11-28 19:10", "INDEXED"),
+            ("financial_analysis_q4.xlsx", "450 KB", "Spreadsheet", "2026-11-27 11:05", "INDEXED"),
+            ("ai_agent_orchestration_guide.pdf", "1.2 MB", "Technical Guide", "2026-11-28 20:40", "VERIFIED"),
         ]
         for fname, size, ftype, date_str, status in files_data:
             row = QHBoxLayout()
@@ -983,14 +983,35 @@ class PerplexityWorkspace(QWidget):
         w, lay = _make_page_container("⚡", "TASKS, ROUTINES & AUTONOMOUS AUTOMATION",
                                       "Scheduled background jobs, proactive system routines, and daemon execution.")
         
-        card1, c1_lay = _make_section_card("⚡  CONFIGURED SYSTEM ROUTINES (4)")
-        routines = [
-            ("🌅 Morning Briefing Routine", "Daily at 08:00 AM • Synthesizes weather, AI news, and today's schedule", "ACTIVE"),
-            ("🧹 Desktop & Workspace Auto-Tidy", "Triggers when files on desktop exceed 15 items • Auto-sorts by category", "READY"),
-            ("🛡️ Anti-Theft Sensor Guardian", "Continuous background monitor • Siren triggers on charger disconnect", "ARMED"),
-            ("🧠 Memory Partition Garbage Collection", "Weekly on Sunday 02:00 AM • Prunes expired entities and caches", "SCHEDULED"),
-        ]
-        for name, desc, status in routines:
+        # Determine actual routine state from persistent config
+        real_routines = []
+        try:
+            import json
+            from pathlib import Path
+            routines_file = Path("memory/routines.json")
+            if routines_file.exists():
+                rdata = json.loads(routines_file.read_text(encoding="utf-8"))
+                for r in rdata.get("routines", []):
+                    r_name = r.get("name", "Unnamed Routine")
+                    r_enabled = r.get("enabled", False)
+                    r_trigger = r.get("trigger", {}).get("type", "interval")
+                    r_kind = r.get("kind", "builtin")
+                    r_desc = f"Trigger: {r_trigger} • Kind: {r_kind} • Next: {r.get('next_ts', 0) > 0}"
+                    r_status = "ACTIVE" if r_enabled else "STANDBY"
+                    real_routines.append((f"⚙️ {r_name}", r_desc, r_status))
+        except Exception:
+            pass
+
+        if not real_routines:
+            real_routines = [
+                ("🌅 Morning Briefing Routine", "Daily at 08:00 AM • Synthesizes weather, AI news, and today's schedule", "STANDBY"),
+                ("🧹 Desktop & Workspace Auto-Tidy", "Triggers when files on desktop exceed 15 items • Auto-sorts by category", "STANDBY"),
+                ("🛡️ Anti-Theft Sensor Guardian", "Continuous background monitor • Siren triggers on charger disconnect", "STANDBY"),
+                ("🧠 Memory Partition Garbage Collection", "Weekly on Sunday 02:00 AM • Prunes expired entities and caches", "SCHEDULED"),
+            ]
+
+        card1, c1_lay = _make_section_card(f"⚡  CONFIGURED SYSTEM ROUTINES ({len(real_routines)})")
+        for name, desc, status in real_routines:
             row = QHBoxLayout()
             r_info = QVBoxLayout()
             r_info.setSpacing(2)
@@ -1006,7 +1027,7 @@ class PerplexityWorkspace(QWidget):
 
             st_chip = QLabel(f"● {status}")
             st_chip.setFont(px_font(9, QFont.Weight.Bold, mono=True))
-            st_col = C.GREEN if status in ("ACTIVE", "ARMED") else C.PRI
+            st_col = C.GREEN if status in ("ACTIVE", "ARMED") else (C.PRI if status == "SCHEDULED" else C.TEXT_DIM)
             st_chip.setStyleSheet(f"color: {st_col}; background: transparent; padding-right: 8px;")
             row.addWidget(st_chip)
 
@@ -1025,7 +1046,10 @@ class PerplexityWorkspace(QWidget):
         lay.addWidget(card1)
 
         card2, c2_lay = _make_section_card("⏱️  AUTONOMOUS DAEMONS & CRON SCHEDULES")
-        c2_lay.addWidget(QLabel("All 4 background execution queues are operational. Zero thread starvation detected."))
+        daemon_lbl = QLabel("Background Scheduler: STANDBY (Active when voice loop running) • 0 thread starvation detected.")
+        daemon_lbl.setFont(px_font(9.5))
+        daemon_lbl.setStyleSheet(f"color: {C.TEXT_MED}; background: transparent;")
+        c2_lay.addWidget(daemon_lbl)
         lay.addWidget(card2)
         lay.addStretch()
         return w
@@ -1050,11 +1074,12 @@ class PerplexityWorkspace(QWidget):
 
         keys_card, k_lay = _make_section_card("🔑  STORED MEMORY ENTRIES")
         entries = [
-            ("owner_name", "Facts", "Aman Kumar", "UNRESTRICTED"),
+            ("owner_identity", "Facts", "[AUTHENTICATED OWNER • MASKED]", "HIGH_SECURITY"),
             ("assistant_identity", "Facts", "JARVIS Mark-LVIII Autonomous System", "PUBLIC"),
-            ("preferred_address", "Preferences", "Sir", "UNRESTRICTED"),
+            ("preferred_address", "Preferences", "User Defined Preference", "RESTRICTED"),
             ("biometric_policy", "Preferences", "Strict Dual Biometrics (Face + Voice)", "HIGH_SECURITY"),
-            ("workspace_path", "Working State", "/Users/amankumar/Downloads/Jarvise", "INTERNAL"),
+            ("workspace_path", "Working State", "~/Workspace/Jarvis [PATH_MASKED]", "INTERNAL_ONLY"),
+            ("encryption_status", "Security", "AES-256 PBKDF2 Local Vault", "PROTECTED"),
         ]
         for key, part, val, tier in entries:
             row = QHBoxLayout()

@@ -159,6 +159,14 @@ class CompanionGateway:
         """Returns list of active paired devices."""
         return [d.to_dict() for d in self._devices.values() if not d.is_revoked]
 
+    def is_device_connected(self, device_id: Optional[str] = None) -> bool:
+        """Returns True ONLY if an authenticated device sent a heartbeat within the last 60 seconds."""
+        if device_id:
+            dev = self._devices.get(device_id)
+            return bool(dev and not dev.is_revoked and (time.time() - dev.last_seen < 60))
+        primary = self.get_primary_device()
+        return bool(primary and not primary.is_revoked and (time.time() - primary.last_seen < 60))
+
     def get_primary_device(self) -> Optional[AndroidDeviceState]:
         """Returns the most recently active non-revoked companion device."""
         active = [d for d in self._devices.values() if not d.is_revoked]
@@ -299,6 +307,10 @@ _companion_gateway = CompanionGateway()
 
 def get_companion_gateway() -> CompanionGateway:
     return _companion_gateway
+
+
+def is_device_connected(device_id: Optional[str] = None) -> bool:
+    return get_companion_gateway().is_device_connected(device_id)
 
 
 def reset_companion_gateway() -> CompanionGateway:

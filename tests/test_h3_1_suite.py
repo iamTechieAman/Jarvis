@@ -65,6 +65,8 @@ class TestH31ComprehensiveSuite(unittest.TestCase):
         from core.owner_session import get_owner_session
         self._auth_file = Path(__file__).resolve().parent.parent / "memory" / "owner_auth.json"
         self._auth_backup = self._auth_file.read_bytes() if self._auth_file.is_file() else None
+        self._devices_file = Path(__file__).resolve().parent.parent / "memory" / "paired_devices.json"
+        self._devices_backup = self._devices_file.read_bytes() if self._devices_file.is_file() else None
         self.orig_speaker_engine = reset_speaker_engine()
         self.orig_companion = reset_companion_gateway()
         self.orig_guard = reset_anti_theft()
@@ -75,6 +77,11 @@ class TestH31ComprehensiveSuite(unittest.TestCase):
         reset_speaker_engine()
         reset_companion_gateway()
         reset_anti_theft()
+        if hasattr(self, "_devices_backup"):
+            if self._devices_backup is not None:
+                self._devices_file.write_bytes(self._devices_backup)
+            elif self._devices_file.is_file():
+                self._devices_file.unlink()
         if hasattr(self, "_auth_backup") and self._auth_backup is not None and self._auth_file.is_file():
             self._auth_file.write_bytes(self._auth_backup)
             from core.owner_session import get_owner_session

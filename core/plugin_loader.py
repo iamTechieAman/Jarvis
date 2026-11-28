@@ -303,7 +303,7 @@ def _load_error(path: Path, plugins_dir: Path, exc: Exception) -> str:
     return f"Failed to load: {exc}"
 
 
-def discover_plugins(plugins_dir: Path, core_tool_names: set[str],
+def discover_plugins(plugins_dir: Path | None = None, core_tool_names: set[str] | None = None,
                       logger: Callable[[str], None] = print,
                       notify: Callable[[str], None] | None = None) -> PluginRegistry:
     """
@@ -313,6 +313,10 @@ def discover_plugins(plugins_dir: Path, core_tool_names: set[str],
     file is skipped — they NEVER raise out of this function and never abort the scan
     of remaining files.
     """
+    if plugins_dir is None:
+        plugins_dir = Path(__file__).resolve().parent.parent / "plugins"
+    if core_tool_names is None:
+        core_tool_names = set()
     plugins_dir.mkdir(parents=True, exist_ok=True)
     valid: dict[str, PluginRecord] = {}
     all_records: list[PluginRecord] = []

@@ -20,6 +20,18 @@ logger = logging.getLogger("jarvis.library")
 
 DEFAULT_LIBRARY_DIR = Path.home() / "Desktop" / "JarvisLibrary"
 
+EXCLUDED_PATTERNS = (
+    "voiceprint", "acoustic", "biometric", "face_profile", "owner_auth",
+    "session_secret", "recovery_cred", "hw_token", "hardware_attack",
+    "paired_devices", ".token", ".key", "credential", "api_keys", "privacy_lock"
+)
+
+
+def _is_sensitive_file(name: str) -> bool:
+    """Quarantine check: returns True if file contains sensitive biometric or secret data."""
+    low = name.lower()
+    return any(pat in low for pat in EXCLUDED_PATTERNS)
+
 
 class LibraryManager:
     """Manages files, folders, notes, and documents in the JARVIS persistent library."""
@@ -49,6 +61,8 @@ class LibraryManager:
             for item in target_dir.glob(pattern):
                 try:
                     if item.is_file() and not item.name.startswith("."):
+                        if _is_sensitive_file(item.name):
+                            continue
                         ext = item.suffix.lower()
                         cat = self._categorize_extension(ext)
                         if file_type and file_type.lower() != cat.lower() and file_type.lower() != ext:
@@ -116,6 +130,12 @@ class LibraryManager:
     def import_document(self, source_path: str, dest_folder: Optional[str] = None) -> Dict[str, Any]:
         """Imports an external file from disk into the library."""
         src = Path(source_path).expanduser().resolve()
+        if _is_sensitive_file(src.name):
+            return {
+                "status": "error",
+                "message": f"Security quarantine: '{src.name}' contains sensitive biometric or secret data and cannot be indexed in the document library."
+            }
+
         if not src.is_file():
             return {"status": "error", "message": f"Source file does not exist: {source_path}"}
 
@@ -309,3 +329,15 @@ def get_library_manager() -> LibraryManager:
     if _library_manager_instance is None:
         _library_manager_instance = LibraryManager()
     return _library_manager_instance
+
+
+def list_files(subfolder: Optional[str] = None, file_type: Optional[str] = None) -> List[Dict[str, Any]]:
+    return get_library_manager().list_files(subfolder=subfolder, file_type=file_type)
+
+
+def search_library(query: str) -> List[Dict[str, Any]]:
+    return get_library_manager().search_library(query)
+
+
+def import_document(source_path: str, dest_folder: Optional[str] = None) -> Dict[str, Any]:
+    return get_library_manager().import_document(source_path, dest_folder=dest_folder)

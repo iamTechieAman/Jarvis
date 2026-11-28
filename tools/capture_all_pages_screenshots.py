@@ -41,7 +41,7 @@ def main():
             app.processEvents()
         time.sleep(0.05)
 
-        target_file = artifact_dir / f"phase_5_3_page_{idx:02d}_{page_id}.png"
+        target_file = artifact_dir / f"phase_5_4_page_{idx:02d}_{page_id}.png"
         pixmap = win.grab()
         pixmap.save(str(target_file), "PNG")
         print(f"[{idx:02d}/16] Saved {page_id} to {target_file.name} ({pixmap.width()}x{pixmap.height()})")
