@@ -157,6 +157,7 @@ class SourceCard(QFrame):
         super().__init__(parent)
         self._url = url
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
         self.setStyleSheet(f"""
             QFrame {{
                 background: {C.PANEL2};
@@ -177,39 +178,43 @@ class SourceCard(QFrame):
         top_row.setSpacing(6)
 
         num_lbl = QLabel(f"[{index}]")
-        num_lbl.setFont(px_font(12, QFont.Weight.Bold, mono=True))
+        num_lbl.setFont(px_font(11, QFont.Weight.Bold, mono=True))
         num_lbl.setStyleSheet(f"color: {C.PRI}; background: transparent;")
         top_row.addWidget(num_lbl)
 
-        pub_lbl = QLabel(publisher)
-        pub_lbl.setFont(px_font(12, QFont.Weight.Bold))
+        clean_pub = (publisher or "Source")[:35]
+        pub_lbl = QLabel(clean_pub)
+        pub_lbl.setFont(px_font(11, QFont.Weight.Bold))
         pub_lbl.setStyleSheet(f"color: {C.WHITE}; background: transparent;")
         top_row.addWidget(pub_lbl)
 
-        dom_lbl = QLabel(f"·  {domain}")
-        dom_lbl.setFont(px_font(11))
+        clean_dom = f"·  {domain}" if domain else ""
+        if len(clean_dom) > 25:
+            clean_dom = clean_dom[:22] + "..."
+        dom_lbl = QLabel(clean_dom)
+        dom_lbl.setFont(px_font(10))
         dom_lbl.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
         top_row.addWidget(dom_lbl)
 
         top_row.addStretch()
 
         open_icon = QLabel("↗")
-        open_icon.setFont(px_font(12, QFont.Weight.Bold))
+        open_icon.setFont(px_font(11, QFont.Weight.Bold))
         open_icon.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
         top_row.addWidget(open_icon)
         lay.addLayout(top_row)
 
-        # Article Title
+        # Article Title with clean word wrap and proper line height
         t_lbl = QLabel(title)
-        t_lbl.setFont(px_font(13, QFont.Weight.DemiBold))
+        t_lbl.setFont(px_font(12, QFont.Weight.DemiBold))
         t_lbl.setWordWrap(True)
         t_lbl.setStyleSheet(f"color: {C.WHITE}; background: transparent; line-height: 1.3;")
         lay.addWidget(t_lbl)
 
-        # Snippet if available
+        # Snippet if available with clean word wrap
         if snippet:
             snip_lbl = QLabel(snippet)
-            snip_lbl.setFont(px_font(12))
+            snip_lbl.setFont(px_font(11))
             snip_lbl.setWordWrap(True)
             snip_lbl.setStyleSheet(f"color: {C.TEXT_MED}; background: transparent; line-height: 1.25;")
             lay.addWidget(snip_lbl)
@@ -234,7 +239,9 @@ class PerplexityContextPanel(QWidget):
         self._sources_cache: list[dict] = []
         self._current_attached_file: str | None = None
 
-        self.setFixedWidth(270)
+        self.setMinimumWidth(270)
+        self.setMaximumWidth(380)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
         self.setStyleSheet(f"""
             QWidget#PerplexityContextPanel {{
                 background: {C.SIDEBAR};

@@ -545,6 +545,8 @@ class HudCanvas(QWidget):
                        Qt.AlignmentFlag.AlignCenter, name)
 
     def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.mic_clicked.emit()
         super().mousePressEvent(event)
 
     def paintEvent(self, _):
@@ -573,7 +575,7 @@ class HudCanvas(QWidget):
             self._paint_core(p, cx, core_cy, r, W, H)
 
             # Perplexity conversational state caption (Say something... / Speaking... / Thinking...)
-            if self.muted:
+            if self.muted or self.state == "MUTED":
                 txt, col = "Microphone Muted", qcol(C.MUTED_C)
             elif self.speaking:
                 txt, col = "Speaking...", qcol(C.ACC)
@@ -583,6 +585,8 @@ class HudCanvas(QWidget):
                 txt, col = "Say something...", qcol(C.PRI)
             elif self.state == "SLEEPING":
                 txt, col = "Say 'Hey Jarvis' to wake me...", qcol(C.TEXT_DIM)
+            elif self.state == "INITIALISING":
+                txt, col = "Initialising System...", qcol(C.PRI)
             else:
                 txt, col = "Say something...", qcol(C.PRI)
 
@@ -644,7 +648,7 @@ class HudCanvas(QWidget):
             r = min(W * 0.46, band_h / 2.0)
             self._paint_core_classic(p, cx, band_t + band_h / 2.0, r, W, band_h)
 
-        if self.muted:
+        if self.muted or self.state == "MUTED":
             txt, col = "Microphone Muted", qcol(C.MUTED_C)
         elif self.speaking:
             txt, col = "Speaking...", qcol(C.ACC)
@@ -654,6 +658,8 @@ class HudCanvas(QWidget):
             txt, col = "Say something...", qcol(C.PRI)
         elif self.state == "SLEEPING":
             txt, col = "Say 'Hey Jarvis' to wake me...", qcol(C.TEXT_DIM)
+        elif self.state == "INITIALISING":
+            txt, col = "Initialising System...", qcol(C.PRI)
         else:
             txt, col = "Say something...", qcol(C.PRI)
 

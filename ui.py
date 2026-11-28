@@ -112,8 +112,11 @@ class JarvisUI:
 
     @muted.setter
     def muted(self, v: bool):
-        if v != self._win._muted:
-            self._win._toggle_mute()
+        self.set_muted(v)
+
+    def set_muted(self, muted: bool):
+        """Thread-safe: mute or unmute the microphone across all UI controls."""
+        self._win._mute_sig.emit(bool(muted))
 
     @property
     def current_file(self) -> str | None:

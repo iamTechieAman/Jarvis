@@ -107,6 +107,7 @@ from gui.widgets import (ArcLogo, CommandFrame, DataRow, HeaderBar, HoloPanel, I
 class MainWindow(QMainWindow):
     _log_sig        = pyqtSignal(str)
     _state_sig      = pyqtSignal(str)
+    _mute_sig       = pyqtSignal(bool)       # thread-safe microphone mute toggle
     _content_sig    = pyqtSignal(str, str)   # (title, text) — thread-safe content display
     _codejob_sig    = pyqtSignal(object)     # dev_agent job state — live coding panel
     _reconfig_sig   = pyqtSignal()           # trigger setup overlay from any thread
@@ -461,6 +462,7 @@ class MainWindow(QMainWindow):
 
         self._log_sig.connect(self._on_log_received)
         self._state_sig.connect(self._apply_state)
+        self._mute_sig.connect(lambda m: self._set_muted(m))
         self._content_sig.connect(self._show_content)
         self._codejob_sig.connect(self._show_code_job)
         self._reconfig_sig.connect(self._show_setup)
@@ -3505,9 +3507,23 @@ class MainWindow(QMainWindow):
 
     def _apply_state(self, state: str):
         state = str(state or "").upper()
-        if self._muted and state not in ("MUTED", "DISCONNECTED", "ERROR"):
+        if state == "MUTED":
+            if not self._muted:
+                self._muted = True
+                self.hud.muted = True
+                self._style_mute_btn()
+                if hasattr(self, "_composer"):
+                    self._composer.set_muted(True)
+        elif self._muted and state not in ("MUTED", "DISCONNECTED", "ERROR"):
             # Enforce mute lock
             state = "MUTED"
+        else:
+            # When transitioning to an unmuted active state, ensure hud and composer match
+            if self.hud.muted and not self._muted:
+                self.hud.muted = False
+                self._style_mute_btn()
+                if hasattr(self, "_composer"):
+                    self._composer.set_muted(False)
 
         self.hud.state    = state
         self.hud.speaking = (state == "SPEAKING")
@@ -3522,6 +3538,9 @@ class MainWindow(QMainWindow):
             self._workspace.set_state(state)
         if hasattr(self, "_context_panel"):
             self._context_panel.set_voice_state(state)
+        self._refresh_status_strip()
+        if hasattr(self, "hud"):
+            self.hud.update()
 
     def _check_config(self) -> bool:
         d = _read_full_config()
@@ -3587,5 +3606,22 @@ class MainWindow(QMainWindow):
         self._log.append_log(f"SYS: Initialised. OS={os_name.upper()}. {self._assistant_name} online.")
         if self.on_audio_device_change:
             self.on_audio_device_change()
+
+    def closeEvent(self, event):
+        """Cleanly terminate animations, timers, and active streams on window exit."""
+        try:
+            if hasattr(self, "_clock_tmr") and self._clock_tmr.isActive():
+                self._clock_tmr.stop()
+            if hasattr(self, "_metric_tmr") and self._metric_tmr.isActive():
+                self._metric_tmr.stop()
+            if hasattr(self, "hud") and hasattr(self.hud, "_tmr") and self.hud._tmr.isActive():
+                self.hud._tmr.stop()
+            if hasattr(self, "_video_player") and self._video_player:
+                self._video_player.stop()
+            if hasattr(self, "_cam_stream_sig"):
+                self._cam_stream_sig.emit(False)
+        except Exception:
+            pass
+        super().closeEvent(event)
 
 

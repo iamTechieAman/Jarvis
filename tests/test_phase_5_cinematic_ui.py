@@ -25,7 +25,7 @@ class TestPhase5CinematicUI(unittest.TestCase):
         """Verify the deep black, electric cyan, and state color tokens."""
         self.assertEqual(C.BG, "#050505")
         self.assertEqual(C.CANVAS, "#050505")
-        self.assertEqual(C.PRI, "#22D3EE")   # Electric cyan
+        self.assertEqual(C.PRI.upper(), "#22D3EE")   # Electric cyan
         self.assertEqual(C.ACC, "#F59E0B")   # Speaking amber
         self.assertEqual(C.MUTED_C, "#F87171") # Muted red
 

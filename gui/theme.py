@@ -172,7 +172,7 @@ def apply_ui_accent(accent_hex: str) -> bool:
         if grey:
             s *= 0.15
         r, g, b = colorsys.hsv_to_rgb((h + dh) % 1.0, s, v)
-        setattr(C, key, "#{:02x}{:02x}{:02x}".format(
+        setattr(C, key, "#{:02X}{:02X}{:02X}".format(
             int(r * 255 + 0.5), int(g * 255 + 0.5), int(b * 255 + 0.5)))
     return True
 

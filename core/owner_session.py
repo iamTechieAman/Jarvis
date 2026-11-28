@@ -50,7 +50,7 @@ def _get_signing_key() -> bytes:
         pass
     return k
 
-DEFAULT_SESSION_TTL_SECONDS = 1800  # 30 minutes sliding window
+DEFAULT_SESSION_TTL_SECONDS = 900  # 15 minutes calibrated sliding window
 
 # Sensitive actions requiring step-up authentication even for active owner session
 SENSITIVE_ACTIONS = {
