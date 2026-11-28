@@ -29,13 +29,22 @@ import re
 
 def normalize_tts_text(text: str) -> str:
     """
-    Cleans markdown formatting, normalizes technical acronyms, and formats
-    Indian/Hinglish terms for clear, natural speech synthesis without stumbles.
+    Cleans markdown formatting, strips internal syntax/directives, eliminates duplicate
+    utterances, normalizes technical acronyms, and formats Hinglish/Indian phrasing
+    for natural human-like prosody, pacing, and breathing pauses.
     """
     if not text:
         return ""
+    s = text
+
+    # Strip system directives and internal tool metadata headers
+    s = re.sub(r"\[LANGUAGE REQUIREMENT:[^\]]*\]", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"\[VISION_ACTIVE\][^\n.]*\.?", "", s)
+    s = re.sub(r"\[(SECURITY|JARVIS|Gemini|Browser|Weather|Vision|Memory)\]", "", s)
+    s = re.sub(r"^SYS:\s*", "", s, flags=re.MULTILINE)
+
     # Remove code blocks
-    s = re.sub(r"```[\s\S]*?```", " [code block omitted] ", text)
+    s = re.sub(r"```[\s\S]*?```", " ", s)
     # Remove inline code backticks
     s = re.sub(r"`([^`]+)`", r"\1", s)
     # Remove bold / italic markdown asterisks
@@ -68,12 +77,36 @@ def normalize_tts_text(text: str) -> str:
         r"\bWiFi\b": "wi-fi",
         r"\bHTML\b": "H T M L",
         r"\bCSS\b": "C S S",
+        r"\bJSON\b": "jay-son",
+        r"\bPDF\b": "P D F",
+        r"\bRAM\b": "ram",
+        r"\bSSD\b": "S S D",
+        r"\bhaanji\b": "haan ji",
+        r"\btheekhai\b": "theek hai",
     }
     for pattern, rep in replacements.items():
         s = re.sub(pattern, rep, s, flags=re.IGNORECASE)
 
+    # Punctuation cleaning for natural breathing pauses (reduce erratic ??? or !!!)
+    s = re.sub(r"\?+", "?", s)
+    s = re.sub(r"!+", "!", s)
+    s = re.sub(r"\.{3,}", "...", s)
+
     # Normalize whitespace
     s = re.sub(r"\s+", " ", s).strip()
+
+    # Sentence Deduplication: eliminate consecutive identical sentences or clauses
+    sentences = re.split(r'(?<=[.!?])\s+', s)
+    deduped = []
+    for sent in sentences:
+        clean_sent = sent.strip()
+        if not clean_sent:
+            continue
+        if deduped and clean_sent.lower() == deduped[-1].lower():
+            continue
+        deduped.append(clean_sent)
+    s = " ".join(deduped)
+
     return s
 
 

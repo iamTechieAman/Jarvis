@@ -792,6 +792,11 @@ class JarvisLive:
         self._wake_sleep_timeout = WAKE_SLEEP_TIMEOUT
         self._voice_match_buf    = deque(maxlen=16)
 
+        from core.conversation_state import get_conversation_state_machine
+        self._conv_sm = get_conversation_state_machine()
+        if self._awake:
+            self._conv_sm.transition_to(self._conv_sm.state.LISTENING, reason="initial launch")
+
         # Restore the saved push-to-talk preference. Doing it here rather than
         # in __init__ means the hotkey thread only exists once there is a
         # session to talk to.
@@ -835,6 +840,7 @@ class JarvisLive:
         if self._awake:
             return
         self._awake = True
+        self._conv_sm.on_wake_word(reason)
         self._last_user_speech = time.monotonic()   # start the auto-sleep clock now
         if not self.ui.muted:
             self.ui.set_state("LISTENING")
@@ -848,6 +854,7 @@ class JarvisLive:
         if not self._awake:
             return
         self._awake = False
+        self._conv_sm.on_sleep(reason)
         detector = getattr(self, "_wake_detector", None)
         if detector is not None:
             detector.reset()        # nothing heard before sleeping may wake it again
@@ -860,9 +867,9 @@ class JarvisLive:
             pass
 
     async def _run_sleep_watch(self) -> None:
-        """Auto-sleep after the configured silence window (wake-word mode only)."""
+        """Auto-sleep after follow-up window expiry or silence timeout (wake-word mode only)."""
         while True:
-            await asyncio.sleep(5)
+            await asyncio.sleep(1.0)
             if not self._wake_enabled or not self._awake:
                 continue
             # Asleep with no detector running is asleep for good.
@@ -872,6 +879,13 @@ class JarvisLive:
                 speaking = self._is_speaking
             if speaking:
                 continue
+
+            # 1. Continuous conversation: check if follow-up window expired
+            if self._conv_sm.check_followup_timeout():
+                self.sleep(reason="follow-up timeout")
+                continue
+
+            # 2. General inactivity auto-sleep
             if (time.monotonic() - self._last_user_speech) > self._wake_sleep_timeout:
                 self.sleep(reason="no speech for 2 minutes")
 
@@ -1445,6 +1459,11 @@ class JarvisLive:
             get_speaker_engine().set_tts_playback_active(value)
         except Exception:
             pass
+        if hasattr(self, "_conv_sm"):
+            if value:
+                self._conv_sm.on_tts_start()
+            else:
+                self._conv_sm.on_tts_end()
         if value:
             self._tail_until = 0.0
         else:
@@ -1542,6 +1561,8 @@ class JarvisLive:
     def interrupt(self) -> None:
         """Stop JARVIS mid-speech: drain queued audio and open mic immediately."""
         self._interrupted = True
+        if hasattr(self, "_conv_sm"):
+            self._conv_sm.on_interrupt()
         q = self.audio_in_queue
         if q:
             drained = 0
@@ -2211,47 +2232,52 @@ class JarvisLive:
                                 pass
                     loop.call_soon_threadsafe(_safe_put_silence, silence)
 
-        try:
-            def _open_mic(dev):
-                return sd.InputStream(
-                    samplerate=SEND_SAMPLE_RATE,
-                    channels=CHANNELS,
-                    dtype="int16",
-                    blocksize=CHUNK_SIZE,
-                    device=dev,
-                    callback=callback,
-                )
-
-            # Which microphone. resolve() returns None for "system default" and
-            # for a saved device that is no longer present — so a headset
-            # unplugged since the last run falls back to the built-in mic
-            # instead of raising on startup and taking the session with it.
-            _mic_name = get_input_device()
-            _mic_dev  = audio_devices.resolve(_mic_name, "input")
-            if _mic_dev is not None:
-                print(f"[JARVIS] 🎤 Input device: {_mic_name}")
+        _retry_delay = 1.0
+        while True:
             try:
-                _mic_stream = _open_mic(_mic_dev)
-            except Exception as _e:
-                # A device the picker listed but the driver will not open right
-                # now — exclusive mode, a webcam already in use, a virtual mic
-                # whose source went away. Chosen hardware failing must never
-                # mean the assistant cannot hear at all.
-                if _mic_dev is None:
-                    raise
-                print(f"[JARVIS] ⚠️  Mic '{_mic_name}' failed: {_e} — using default")
-                self.ui.write_log(
-                    f"SYS: Microphone '{_mic_name}' unavailable — using system default."
-                )
-                _mic_stream = _open_mic(None)
+                def _open_mic(dev):
+                    return sd.InputStream(
+                        samplerate=SEND_SAMPLE_RATE,
+                        channels=CHANNELS,
+                        dtype="int16",
+                        blocksize=CHUNK_SIZE,
+                        device=dev,
+                        callback=callback,
+                    )
 
-            with _mic_stream:
-                print("[JARVIS] 🎤 Mic stream open")
-                while True:
-                    await asyncio.sleep(0.1)
-        except Exception as e:
-            print(f"[JARVIS] ❌ Mic: {e}")
-            raise
+                # Which microphone. resolve() returns None for "system default" and
+                # for a saved device that is no longer present — so a headset
+                # unplugged since the last run falls back to the built-in mic
+                # instead of raising on startup and taking the session with it.
+                _mic_name = get_input_device()
+                _mic_dev  = audio_devices.resolve(_mic_name, "input")
+                if _mic_dev is not None:
+                    print(f"[JARVIS] 🎤 Input device: {_mic_name}")
+                try:
+                    _mic_stream = _open_mic(_mic_dev)
+                except Exception as _e:
+                    # A device the picker listed but the driver will not open right
+                    # now — exclusive mode, a webcam already in use, a virtual mic
+                    # whose source went away. Chosen hardware failing must never
+                    # mean the assistant cannot hear at all.
+                    print(f"[JARVIS] ⚠️  Mic '{_mic_name}' failed: {_e} — using default")
+                    self.ui.write_log(
+                        f"SYS: Microphone '{_mic_name}' unavailable — using system default."
+                    )
+                    _mic_stream = _open_mic(None)
+
+                with _mic_stream:
+                    print("[JARVIS] 🎤 Mic stream open")
+                    _retry_delay = 1.0
+                    while True:
+                        await asyncio.sleep(0.1)
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                print(f"[JARVIS] ⚠️ Mic stream error: {e} — recovering in {_retry_delay:.1f}s...")
+                self.ui.write_log("SYS: Audio input interrupted — recovering...")
+                await asyncio.sleep(_retry_delay)
+                _retry_delay = min(8.0, _retry_delay * 1.5)
 
     async def _flush_pending_vision(self) -> bool:
         """Send a captured frame immediately after its tool response.
@@ -2409,6 +2435,10 @@ class JarvisLive:
                                 self._user_in_accumulator = ""
                                 self.ui.write_log(f"You: {full_in}")
                                 self._session_log.append(f"User: {full_in}")
+                                if hasattr(self, "_conv_sm"):
+                                    if not self._conv_sm.on_user_speech_end(full_in):
+                                        if self._wake_enabled:
+                                            self.sleep(reason="user ended conversation")
                                 try:
                                     from core.context_resolver import get_context_resolver
                                     get_context_resolver().record_turn("user", full_in)
@@ -2634,6 +2664,9 @@ class JarvisLive:
                     await asyncio.to_thread(stream.write, bytes(batch))
                 except (RuntimeError, asyncio.CancelledError):
                     break   # executor shutting down — exit cleanly
+                except Exception as write_err:
+                    print(f"[JARVIS] ⚠️ Output audio stream write error: {write_err}")
+                    await asyncio.sleep(0.1)
         except Exception as e:
             print(f"[JARVIS] ❌ Play: {e}")
             raise

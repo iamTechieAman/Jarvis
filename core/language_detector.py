@@ -32,10 +32,10 @@ _HINGLISH_WORDS = {
     "aur", "lekin", "magar", "bhi", "toh", "se", "ko", "ke", "ki", "ka",
     "nahi", "nahin", "theek", "thik", "acha", "achha", "achi", "achhi",
     "bahut", "bohot", "thoda", "thodi", "jaldi", "abhi", "baad", "pehle", "saath",
-    "bhai", "bhaiya", "yaar",
+    "bhai", "bhaiya", "yaar", "arre", "haan", "sahi", "kripya", "shukriya", "dhanyawad", "namaste",
     # Domain words in conversational Hindi
     "mausam", "samay", "waqt", "aaj", "kal", "parso", "subah", "shaam", "raat",
-    "gana", "gaana", "aawaz", "awaaz", "khabar", "baat", "kaam", "cheez"
+    "gana", "gaana", "aawaz", "awaaz", "khabar", "baat", "kaam", "cheez", "dikhaye", "dikhao"
 }
 
 # Common English structural and conversational words
@@ -95,14 +95,19 @@ def detect_language(text: str) -> str:
     if total_matches == 0:
         return "ENGLISH"
 
-    # If significant Hinglish tokens are present (e.g. "kya haal hai", "yeh file bhej do", "aaj mausam kaisa hai")
-    if hinglish_count >= 2 or (hinglish_count >= 1 and english_count <= 1 and len(words) <= 4):
+    # Code-switching resolution: If any decisive Hinglish functional or grammatical tokens
+    # are present (even in sentences with English technical nouns like "file open karo"),
+    # classify as HINGLISH so JARVIS responds in natural conversational Hinglish.
+    if hinglish_count >= 1:
+        # If English words vastly outnumber Hinglish (> 3:1 ratio and no imperative Hindi verb)
+        if english_count >= (3 * hinglish_count) and not any(
+            w in {"karo", "kardo", "batao", "bhejo", "chalao", "dekho", "suno", "hai", "kya", "ye", "yeh"}
+            for w in words
+        ):
+            return "ENGLISH"
         return "HINGLISH"
 
-    if english_count >= hinglish_count:
-        return "ENGLISH"
-
-    return "HINGLISH" if hinglish_count > english_count else "ENGLISH"
+    return "ENGLISH"
 
 
 def get_language_directive(detected_language: str) -> str:
