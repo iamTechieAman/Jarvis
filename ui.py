@@ -263,6 +263,13 @@ class JarvisUI:
     def set_state(self, state: str):
         self._win._state_sig.emit(state)
 
+    def set_mic_telemetry(self, snapshot: dict) -> None:
+        """Thread-safe microphone telemetry update from the audio runtime."""
+        try:
+            self._win._mic_telemetry_sig.emit(dict(snapshot or {}))
+        except Exception:
+            pass
+
     def write_log(self, text: str):
         self._win._log_sig.emit(text)
 
