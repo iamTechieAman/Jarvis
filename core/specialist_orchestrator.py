@@ -29,6 +29,19 @@ from typing import Any, Dict, List, Optional, Tuple
 logger = logging.getLogger("jarvis.orchestrator")
 
 
+def _matches_any(text: str, terms: list[str]) -> bool:
+    """Match whole words or explicit phrases, never arbitrary substrings."""
+    for term in terms:
+        term = str(term or '').strip().lower()
+        if not term:
+            continue
+        if ' ' in term:
+            if term in text:
+                return True
+        elif re.search(rf'(?<!\w){re.escape(term)}(?!\w)', text, flags=re.UNICODE):
+            return True
+    return False
+
 class SpecialistOrchestrator:
     """Central Orchestrator coordinating all 9 domain intelligence engines."""
 
@@ -73,43 +86,43 @@ class SpecialistOrchestrator:
 
     def classify_intent(self, text: str) -> List[str]:
         """Identifies which domain specialists are relevant to the query."""
-        t = str(text or "").lower()
+        t = re.sub(r"\s+", " ", str(text or "").lower()).strip()
         matched: List[str] = []
 
         # Astro & Horoscope
-        if any(w in t for w in ["zodiac", "horoscope", "kundli", "birth chart", "rashi", "nakshatra", "astrology", "astrological", "rashifal"]):
+        if _matches_any(t, ["zodiac", "horoscope", "kundli", "birth chart", "rashi", "nakshatra", "astrology", "astrological", "rashifal"]):
             matched.append("ASTRO")
 
         # Space & Astronomy
-        if any(w in t for w in ["black hole", "galaxy", "nebula", "planet", "solar system", "cosmology", "astronomy", "astrophysics", "jwst", "telescope", "star", "hubble", "exoplanet"]):
+        if _matches_any(t, ["black hole", "galaxy", "nebula", "planet", "solar system", "cosmology", "astronomy", "astrophysics", "jwst", "telescope", "star", "hubble", "exoplanet"]):
             matched.append("SPACE")
 
         # Mythology & Ancient Texts
-        if any(w in t for w in ["mythology", "mythological", "ramayana", "mahabharata", "gita", "vedas", "purana", "zeus", "odin", "thor", "greek myth", "norse", "egyptian myth", "itihasa"]):
+        if _matches_any(t, ["mythology", "mythological", "ramayana", "mahabharata", "gita", "vedas", "purana", "zeus", "odin", "thor", "greek myth", "norse", "egyptian myth", "itihasa"]):
             matched.append("MYTHOLOGY")
 
         # Facial Recognition
-        if any(w in t for w in ["recognize face", "face detection", "owner face", "camera face", "who is in front"]):
+        if _matches_any(t, ["recognize face", "face detection", "owner face", "camera face", "who is in front"]):
             matched.append("FACE")
 
         # Age Intelligence
-        if any(w in t for w in ["how old", "approximate age", "estimate age", "age of this", "what is his age", "what is her age", "age estimation"]):
+        if _matches_any(t, ["how old", "approximate age", "estimate age", "age of this", "what is his age", "what is her age", "age estimation"]):
             matched.append("AGE")
 
         # Voice Intelligence
-        if any(w in t for w in ["voice intelligence", "who is speaking", "diarization", "barge in", "interruption", "mic status", "background noise"]):
+        if _matches_any(t, ["voice intelligence", "who is speaking", "diarization", "barge in", "interruption", "mic status", "background noise"]):
             matched.append("VOICE")
 
         # Universal Identification
-        if any(w in t for w in ["identify this", "what is this object", "what product", "identify object", "what plant", "what landmark", "what device"]):
+        if _matches_any(t, ["identify this", "what is this object", "what product", "identify object", "what plant", "what landmark", "what device"]):
             matched.append("UNIVERSAL_ID")
 
         # Suggestion & Advisory
-        if any(w in t for w in ["suggest", "advice", "recommend", "how should i plan", "planning", "study plan", "career advice", "what should i do"]):
+        if _matches_any(t, ["suggest", "advice", "recommend", "how should i plan", "planning", "study plan", "career advice", "what should i do"]):
             matched.append("ADVISOR")
 
         # Philosophy
-        if any(w in t for w in ["philosophy", "philosophical", "meaning of life", "existential", "stoicism", "free will", "consciousness", "ethics", "moral dilemma", "vedanta", "epistemology"]):
+        if _matches_any(t, ["philosophy", "philosophical", "meaning of life", "existential", "stoicism", "free will", "consciousness", "ethics", "moral dilemma", "vedanta", "epistemology"]):
             matched.append("PHILOSOPHER")
 
         return matched
@@ -119,54 +132,55 @@ class SpecialistOrchestrator:
         query: str,
         context: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
-        """
-        Routes the query to the appropriate specialist(s) and synthesizes the response.
-        If multiple specialists are matched, coordinates across them.
-        """
+        """Route to matched specialists, preserving partial successes and provenance."""
         domains = self.classify_intent(query)
         if not domains:
             return {
+                "handled": False, "domains": [], "response": None,
+                "message": "No specialist domain matched; use the general assistant.",
+            }
+
+        responses: list[tuple[str, str]] = []
+        failures: list[str] = []
+        for domain in domains:
+            try:
+                specialist = self._get_specialist(domain)
+                if specialist is None or not callable(getattr(specialist, "query", None)):
+                    failures.append(f"{domain}: handler unavailable")
+                    continue
+                raw = specialist.query(query)
+                answer = str(raw or '').strip()
+                if answer:
+                    responses.append((domain, answer))
+                else:
+                    failures.append(f"{domain}: empty response")
+            except Exception as exc:
+                # One specialist failing must not discard another domain result.
+                failures.append(f"{domain}: {type(exc).__name__}")
+
+        if not responses:
+            return {
                 "handled": False,
-                "domains": [],
-                "response": None,
-                "message": "Query does not require domain specialist handling; continuing with general model pipeline."
-            }
-
-        # Multi-domain synthesis (e.g. Space + Mythology)
-        if len(domains) > 1:
-            responses = []
-            for d in domains:
-                spec = self._get_specialist(d)
-                if spec and hasattr(spec, "query"):
-                    responses.append(spec.query(query))
-            combined_text = "\n\n---\n\n".join(responses)
-            return {
-                "handled": True,
                 "domains": domains,
-                "multi_specialist": True,
-                "response": combined_text,
-                "source": f"Cross-domain collaboration: {', '.join(domains)}"
+                "response": None,
+                "message": "No specialist returned a usable response; continue with the general assistant.",
+                "warnings": failures,
             }
 
-        # Single domain execution
-        primary_domain = domains[0]
-        spec = self._get_specialist(primary_domain)
-        if spec and hasattr(spec, "query"):
-            res = spec.query(query)
-            return {
-                "handled": True,
-                "domains": [primary_domain],
-                "multi_specialist": False,
-                "response": res,
-                "source": primary_domain
-            }
-
-        return {
-            "handled": False,
+        used_domains = [domain for domain, _ in responses]
+        combined_text = "\n\n---\n\n".join(answer for _, answer in responses)
+        result = {
+            "handled": True,
             "domains": domains,
-            "response": None,
-            "message": "Specialist matched but execution handler unavailable."
+            "handled_domains": used_domains,
+            "multi_specialist": len(domains) > 1,
+            "response": combined_text,
+            "source": ("Cross-domain collaboration: " + ", ".join(used_domains)) if len(used_domains) > 1 else used_domains[0],
         }
+        if failures:
+            result["warnings"] = failures
+        return result
+
 
 
 _orchestrator: Optional[SpecialistOrchestrator] = None
