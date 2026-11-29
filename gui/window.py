@@ -1694,6 +1694,8 @@ class MainWindow(QMainWindow):
             "assistant_sleeping": bool(snapshot.get("assistant_sleeping")),
             "wake_detector_ready": bool(snapshot.get("wake_detector_ready")),
         }
+        if hasattr(self, "_composer"):
+            self._composer.set_mic_telemetry(self._mic_telemetry)
         self._refresh_status_strip()
 
     def _refresh_status_strip(self) -> None:
