@@ -1474,7 +1474,7 @@ class MainWindow(QMainWindow):
 
         # ── Unified Mode Switcher Pills (Perplexity & Claude style) ─────────
         self._header_mode_pills = []
-        pills_data = [("🌐 AI Search", 0), ("💬 Assistant", 1), ("⚛ Voice HUD", 2)]
+        pills_data = [("AI SEARCH", 0), ("ASSISTANT", 1), ("VOICE HUD", 2)]
         for label, idx in pills_data:
             btn = QPushButton(label)
             btn.setFixedHeight(28)
