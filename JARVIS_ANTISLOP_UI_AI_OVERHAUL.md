@@ -1,6 +1,6 @@
 # JARVIS Mark LVII — AntiSlopUI Audit & Command-Center Overhaul
 
-**Status:** Audit specification and implementation contract. This document does not claim that runtime defects have already been fixed.
+**Status:** Partial implementation committed on `feature/antislop-command-center-overhaul`. Static source checks completed; runtime, pytest and Mac M1 validation are still outstanding.
 **Target:** Native PyQt6 desktop app on Apple Silicon MacBook Air M1 (8 GB unified memory / 256 GB SSD), with the remote FastAPI dashboard treated as a separate surface.
 **Design reference:** User-supplied Iron Man transparent-armor engineering schematic + JARVIS screenshots (Voice HUD, AI Search, Assistant, Discover, Library, Tasks, Memory, Identity, Voice Lab, Multi-Speaker, Local AI, Android Gateway, Privacy, Plugins, Remote Control, Settings and Diagnostics).
 **Design method:** AntiSlopUI v3.0.0. Upstream: https://github.com/Vanszs/AntiSlopUI
@@ -188,3 +188,33 @@ Before each surface is marked complete, report PASS / FAIL / N-A / UNVERIFIED wi
 8. Run AntiSlopUI audit, project tests, macOS M1 manual validation and update evidence report.
 
 **Definition of done:** JARVIS looks intentionally designed, every visible control works, status reflects observed runtime state, unsupported hardware readings say N/A, the M1 remains responsive, and the AntiSlopUI audit contains no blocking P0 / HIGH pattern failures.
+
+## 13. Implementation tranche — committed, not yet runtime-verified
+
+### Implemented in this branch
+- `gui/theme.py`: moved the global theme from flat pure-black surfaces to layered graphite with the existing JARVIS cyan retained, warm-metal attention accents and semantic state colours. Preserved the legacy `C.ERR` token for the diagnostics panel.
+- `gui/style.py`: updated the macOS display fallback to Avenir Next / Helvetica Neue while retaining Menlo for technical readouts.
+- `gui/perplexity_nav.py`: replaced sidebar emoji glyphs with locally drawn monochrome Qt vector icons; added accessible names, tooltips and visible focus styling.
+- `gui/window.py`: removed emoji from the top mode switcher; replaced the false mic-live calculation with measured telemetry; routes telemetry to the composer and refreshes it when voice state changes.
+- `gui/reactor.py`: changed the reactor point cloud to a restrained JARVIS teal / warm-metal / neutral palette, without a new GPU-heavy renderer.
+- `gui/perplexity_composer.py`: microphone button now distinguishes muted, starting, active-with-fresh-frames, degraded, offline and not-started states. It no longer claims `Mic Active` just because mute is off.
+- `main.py` and `ui.py`: added bounded, thread-safe microphone stream telemetry based on the actual sounddevice stream and the monotonic timestamp of incoming callbacks. Audio callbacks only update primitive telemetry and do not call Qt widgets.
+- `core/wake_word.py`, `main.py`, `gui/window.py`: wake detector readiness now requires the inference worker to be alive; model availability and active detector state are represented separately in the GUI.
+- `core/specialist_orchestrator.py`: replaced single-token substring routing with whole-word matching; a `star` keyword no longer spuriously matches `start`. Multi-specialist results preserve successful responses if another specialist fails.
+- `main.py`: typed-command specialist routing now runs off the Qt thread with a bounded timeout and fallback to the main assistant. Partial specialist failures are disclosed rather than hidden.
+- `gui/perplexity_workspace.py`: replaced generic emoji suggestion pills and unverified demo prompts with low-chrome command rows tied to existing application capabilities.
+- `tests/test_specialist_orchestrator.py`: added regression cases for substring false positives, partial specialist failures and all-specialist failure fallback.
+
+### Static checks completed
+- Scanned all 18 Python files under `gui/`, plus `main.py` and `ui.py`, for referenced `C.*` semantic colour tokens. No missing tokens remained after restoring `C.ERR`.
+- Calculated selected foreground/background contrasts for the new palette: primary text on the main background 17.49:1; secondary text on the main panel 9.68:1; muted text on the main panel 6.98:1; cyan accent on the main background 10.77:1; amber accent on the main background 10.33:1; green status on the main background 9.84:1; interactive border on the main background 3.05:1. These are token-pair measurements, not a full widget-level contrast audit.
+- Reviewed the actual repository entry points and `AGENTS.md`; retained the PyQt6 architecture and main-thread widget constraint.
+
+### Not yet verified
+- `pytest`, `py_compile`, the full project regression suite and Qt startup were not executed in this environment. A shallow Git clone was attempted but network/DNS access to `github.com` was unavailable.
+- The microphone and wake-word behavior still needs a physical microphone / macOS permission / M1 test. Device switching, stream errors, callback staleness, sleep and wake cycles must be observed on the target machine.
+- Every secondary panel has not yet been individually rebuilt. Some historical dialogs and inner-panel layouts may still need a separate AntiSlopUI pass.
+- The user-requested transparent MacBook Air M1 engineering visualization has not yet been added as an asset or verified against live hardware telemetry.
+- The full AntiSlopUI checklist remains UNVERIFIED for layouts, keyboard-only navigation, reduced motion, widget-level contrast, resize behavior and M1 idle CPU/memory overhead.
+
+**Delivery state:** Partial implementation only. Do not describe this branch as fully fixed or production-ready until the outstanding runtime and target-device checks pass.
