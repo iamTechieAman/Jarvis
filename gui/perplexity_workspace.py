@@ -144,14 +144,14 @@ class ChatMessageCard(QFrame):
         hdr = QHBoxLayout()
         hdr.setSpacing(6)
 
-        badge = QLabel("👤 YOU" if self._is_user else "⚡ JARVIS")
+        badge = QLabel("YOU" if self._is_user else "JARVIS")
         badge.setFont(px_font(12, QFont.Weight.Bold))
         badge.setStyleSheet(f"color: {C.PRI if self._is_user else C.GREEN}; background: transparent; letter-spacing: 1px;")
         hdr.addWidget(badge)
         hdr.addStretch()
 
         if not self._is_user:
-            regen_btn = QPushButton("↻ Retry")
+            regen_btn = QPushButton("Retry")
             regen_btn.setFixedSize(62, 24)
             regen_btn.setCursor(Qt.CursorShape.PointingHandCursor)
             regen_btn.setFont(px_font(11, QFont.Weight.Medium))
@@ -272,7 +272,7 @@ class ResearchAnswerCard(QFrame):
 
         # ── 1. Top Row: Header + Copy ─────────────────────────────────────
         top_hdr = QHBoxLayout()
-        badge = QLabel("⚡ JARVIS RESEARCH ENGINE")
+        badge = QLabel("JARVIS · RESEARCH")
         badge.setFont(px_font(12, QFont.Weight.Bold))
         badge.setStyleSheet(f"color: {C.GREEN}; background: transparent; letter-spacing: 1px;")
         top_hdr.addWidget(badge)
@@ -518,7 +518,7 @@ class PerplexityWorkspace(QWidget):
 
         # Mode selector pills in top header
         self._mode_pills = []
-        pills_data = [("🌐 AI Search", 0), ("💬 Assistant", 1), ("⚛ Voice HUD", 2)]
+        pills_data = [("AI Search", 0), ("Assistant", 1), ("Voice HUD", 2)]
         for label, idx in pills_data:
             b = QPushButton(label)
             b.setFixedHeight(30)
