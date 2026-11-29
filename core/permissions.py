@@ -120,6 +120,94 @@ def origin_scope(origin: RequestOrigin | str):
         _origin_context.reset(token)
 
 
+# ── Request Context ──────────────────────────────────────────────────────────
+@dataclass(frozen=True)
+class RequestContext:
+    """Immutable per-request context carrying identity and origin across threads and tasks."""
+    request_id: str = field(default_factory=lambda: str(uuid.uuid4()))
+    origin: RequestOrigin = RequestOrigin.UNKNOWN
+    role: UserRole = UserRole.UNKNOWN
+    source: str = "unknown"
+    created_at: float = field(default_factory=time.time)
+
+    def to_dict(self) -> dict:
+        return {
+            "request_id": self.request_id,
+            "origin": self.origin.value,
+            "role": self.role.value,
+            "source": self.source,
+            "created_at": self.created_at,
+        }
+
+
+def make_request_context(
+    origin: RequestOrigin | str,
+    role: UserRole | str,
+    source: str = "unknown",
+    request_id: Optional[str] = None
+) -> RequestContext:
+    """Creates a validated immutable RequestContext instance."""
+    target_origin = RequestOrigin.UNKNOWN
+    if isinstance(origin, str):
+        val = origin.upper()
+        for o in RequestOrigin:
+            if o.value == val or o.name == val:
+                target_origin = o
+                break
+    elif isinstance(origin, RequestOrigin):
+        target_origin = origin
+
+    target_role = UserRole.UNKNOWN
+    if isinstance(role, str):
+        val = role.upper()
+        for r in UserRole:
+            if r.value == val or r.name == val:
+                target_role = r
+                break
+    elif isinstance(role, UserRole):
+        target_role = role
+
+    return RequestContext(
+        request_id=request_id or str(uuid.uuid4()),
+        origin=target_origin,
+        role=target_role,
+        source=str(source),
+    )
+
+
+_request_context_var: contextvars.ContextVar[Optional[RequestContext]] = contextvars.ContextVar(
+    "request_context", default=None
+)
+
+
+def set_request_context(ctx: Optional[RequestContext]) -> None:
+    """Sets active RequestContext and syncs context variables."""
+    _request_context_var.set(ctx)
+    if ctx is not None:
+        set_request_origin(ctx.origin)
+        set_current_speaker(ctx.role)
+    else:
+        set_request_origin(RequestOrigin.UNKNOWN)
+        set_current_speaker(UserRole.UNKNOWN)
+
+
+def get_request_context() -> Optional[RequestContext]:
+    """Returns active RequestContext if one is set."""
+    return _request_context_var.get()
+
+
+@contextlib.contextmanager
+def request_context_scope(ctx: RequestContext):
+    """Context manager scoping RequestContext across execution blocks."""
+    token = _request_context_var.set(ctx)
+    with origin_scope(ctx.origin):
+        with speaker_scope(ctx.role):
+            try:
+                yield ctx
+            finally:
+                _request_context_var.reset(token)
+
+
 # ── Temporary Local Operator Mode ─────────────────────────────────────────────
 OPERATOR_CONFIG_FILE = BASE_DIR / "config" / "operator_mode.json"
 _local_operator_mode_override: Optional[bool] = None
@@ -163,6 +251,7 @@ DESTRUCTIVE_HIGH_RISK_ACTIONS: set[str] = {
     "set_api_key", "privacy_lock", "owner_auth", "user_manager", "change_pin",
     "shell_exec", "terminal_exec",
     "package_install", "remote_control",
+    "shutdown_jarvis", "shutdown",
 }
 
 
@@ -267,6 +356,20 @@ SENSITIVE_OWNER_ONLY_ACTIONS: set[str] = {
     "omninet_supertool",
 }
 
+# Safe everyday capabilities allowed in Local Operator Mode
+LOCAL_OPERATOR_ALLOWED_ACTIONS: Set[str] = {
+    # Public Tools
+    "weather_report", "web_search", "music_recognition", "youtube_video",
+    "video_player", "reminder", "anime_control", "movie_control",
+    "google_maps", "creator_info", "mac_deep_scan", "system_status",
+    # Safe Everyday Authorized Tools
+    "code_helper", "study_copilot", "document_studio", "resume_studio",
+    "image_generator", "video_studio", "game_updater", "media_downloader",
+    "smart_lights", "excel_writer", "build_guide", "download_manager",
+    "concierge_service", "flight_finder", "travel_booking",
+    "close_camera", "save_memory", "recall_memory", "undo",
+}
+
 # Tool Classification Catalog
 ACTION_SECURITY_LEVELS: Dict[str, str] = {
     # Public (Anyone including guest can ask)
@@ -282,6 +385,7 @@ ACTION_SECURITY_LEVELS: Dict[str, str] = {
     "creator_info": SECURITY_PUBLIC,
     "mac_deep_scan": SECURITY_PUBLIC,
     "download_manager": SECURITY_AUTHORIZED,
+    "system_status": SECURITY_PUBLIC,
     
     # Authorized (Owner + Approved Friends/Colleagues)
     "code_helper": SECURITY_AUTHORIZED,
@@ -298,6 +402,10 @@ ACTION_SECURITY_LEVELS: Dict[str, str] = {
     "smart_lights": SECURITY_AUTHORIZED,
     "excel_writer": SECURITY_AUTHORIZED,
     "build_guide": SECURITY_AUTHORIZED,
+    "close_camera": SECURITY_AUTHORIZED,
+    "save_memory": SECURITY_AUTHORIZED,
+    "recall_memory": SECURITY_AUTHORIZED,
+    "undo": SECURITY_AUTHORIZED,
 
     # Owner-Only (Private or System Modifications)
     "dev_agent": SECURITY_OWNER_ONLY,
@@ -312,6 +420,7 @@ ACTION_SECURITY_LEVELS: Dict[str, str] = {
     "browser_control": SECURITY_OWNER_ONLY,
     "system_monitor": SECURITY_OWNER_ONLY,
     "screen_processor": SECURITY_OWNER_ONLY,
+    "screen_process": SECURITY_OWNER_ONLY,
     "visual_recon": SECURITY_OWNER_ONLY,
     "phone_caller": SECURITY_OWNER_ONLY,
     "send_message": SECURITY_OWNER_ONLY,
@@ -323,6 +432,8 @@ ACTION_SECURITY_LEVELS: Dict[str, str] = {
     "routines": SECURITY_OWNER_ONLY,
     "background_tasks": SECURITY_OWNER_ONLY,
     "background_monitor": SECURITY_OWNER_ONLY,
+    "shutdown_jarvis": SECURITY_OWNER_ONLY,
+    "manage_monitor": SECURITY_OWNER_ONLY,
     "job_hunter": SECURITY_OWNER_ONLY,
     "rea_tool": SECURITY_OWNER_ONLY,
     "telegram_remote": SECURITY_OWNER_ONLY,
@@ -515,13 +626,15 @@ def check_permission(
     first_arg: str | SecurityTier,
     second_arg: Optional[str] = None,
     speaker_name: str = "Unknown",
-    parameters: Optional[dict] = None
+    parameters: Optional[dict] = None,
+    context: Optional[RequestContext] = None
 ) -> Tuple[bool, str]:
     """
     Evaluates whether the speaker is authorized to run the requested action.
     Supports both signatures:
       check_permission(action_name, speaker_auth_state)
       check_permission(tier, action_name)
+      check_permission(..., context=request_context)
     """
     # Normalize inputs
     if isinstance(first_arg, (SecurityTier, str)) and second_arg is not None and (
@@ -535,8 +648,14 @@ def check_permission(
         speaker_auth_state = str(second_arg) if second_arg is not None else None
         tier_str = ACTION_SECURITY_LEVELS.get(action_name, SECURITY_AUTHORIZED)
 
-    active_role = get_current_speaker_role()
-    active_origin = get_request_origin()
+    # Resolve active RequestContext
+    active_ctx = context or get_request_context()
+    if active_ctx is not None:
+        active_role = active_ctx.role
+        active_origin = active_ctx.origin
+    else:
+        active_role = get_current_speaker_role()
+        active_origin = get_request_origin()
 
     is_local_origin = active_origin in (RequestOrigin.LOCAL_DESKTOP_GUI, RequestOrigin.LOCAL_MICROPHONE)
     is_remote_origin = active_origin in (RequestOrigin.REMOTE_HTTP, RequestOrigin.ANDROID_GATEWAY, RequestOrigin.TELEGRAM_REMOTE, RequestOrigin.NETWORK_CLIENT)
@@ -612,24 +731,30 @@ def check_permission(
         _log_audit("CHECK_PERM", speaker_name, action_name, True, "Public tool granted")
         return True, "Public capability."
 
-    # 3. Temporary Local Operator Mode (Bypasses biometrics for standard local desktop actions, guards high risk & sensitive owner roots)
+    # 3. Temporary Local Operator Mode (Safe everyday tools only; strictly blocks OWNER_ONLY)
     if speaker_auth_state == "LOCAL_OPERATOR":
         if not is_local_origin:
             _log_audit("CHECK_PERM", speaker_name, action_name, False, "Non-local origin denied Local Operator privileges")
             return False, "Local Operator privileges are strictly restricted to local desktop GUI and microphone."
 
-        # Sensitive biometric, identity-reset, and root-override actions strictly require verified Owner
-        if action_name in SENSITIVE_OWNER_ONLY_ACTIONS:
-            _log_audit("CHECK_PERM", speaker_name, action_name, False, f"Sensitive action '{action_name}' strictly requires verified Owner")
-            return False, f"Operation '{action_name}' modifies biometric/security baselines and strictly requires Owner verification."
-
-        # High-risk / destructive actions cannot be bypassed by model parameters
-        if _is_destructive_request(action_name, parameters):
+        # High-risk / Destructive operations strictly require human UI confirmation
+        if tier_str == SECURITY_HIGH_RISK or _is_destructive_request(action_name, parameters):
             _log_audit("CHECK_PERM", speaker_name, action_name, False, "Destructive action blocked in Local Operator mode without human UI confirmation")
             return False, f"Operation '{action_name}' is high-risk / destructive. In Local Operator Mode, human confirmation via the on-screen UI banner is required."
 
-        _log_audit("CHECK_PERM", speaker_name, action_name, True, "Local Operator granted standard desktop action")
-        return True, "Local Operator authorized."
+        # OWNER_ONLY tools strictly require verified Owner
+        if tier_str == SECURITY_OWNER_ONLY or action_name in SENSITIVE_OWNER_ONLY_ACTIONS:
+            _log_audit("CHECK_PERM", speaker_name, action_name, False, f"OWNER_ONLY action '{action_name}' blocked in Local Operator mode")
+            return False, f"Action '{action_name}' is an owner-level capability (OWNER_ONLY) and strictly requires verified Owner authentication (strictly requires owner verification)."
+
+        # Safe Authorized & Public everyday actions
+        if tier_str in (SECURITY_PUBLIC, SECURITY_AUTHORIZED) or action_name in LOCAL_OPERATOR_ALLOWED_ACTIONS:
+            _log_audit("CHECK_PERM", speaker_name, action_name, True, "Local Operator granted standard desktop action")
+            return True, "Local Operator authorized."
+
+        # Unlisted actions default to deny
+        _log_audit("CHECK_PERM", speaker_name, action_name, False, f"Action '{action_name}' not in everyday allowlist")
+        return False, f"Action '{action_name}' is not in the Local Operator everyday allowlist. Verified Owner required."
 
     # 3. Authorized Users check
     if speaker_auth_state == "TRUSTED_PERSON":

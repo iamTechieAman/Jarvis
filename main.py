@@ -92,7 +92,13 @@ from core                      import undo as undo_stack
 from core                      import confirm as confirm_gate
 from core                      import audio_devices
 from core.action_loader        import discover_actions
-from core.echo                 import EchoGuard
+from core.echo                 import EchoGuard, is_mic_suppressed
+from core.permissions          import (
+    make_request_context, set_request_context, get_request_context,
+    RequestContext, RequestOrigin, UserRole, is_local_operator_mode_enabled,
+    check_permission, SecurityTier, ACTION_SECURITY_LEVELS,
+)
+from core.owner_session        import get_owner_session
 from core.viseme               import VisemeStream
 from core.wake_word            import (
     WakeWordDetector, is_ready as wake_is_ready, install_and_download as wake_install,
@@ -710,6 +716,17 @@ class JarvisLive:
         self._proactive        = ProactiveEngine()
         self._last_user_speech = time.monotonic()  # updated on every user utterance
         self._session_log: list[str] = []          # conversation turns for end-of-session summary
+
+        # Cached in-memory security context & flags for ultra-fast PortAudio mic callback
+        self._local_operator_cached = is_local_operator_mode_enabled()
+        self._owner_session_active_cached = get_owner_session().is_owner_session_active()
+        self._active_request_context = make_request_context(
+            origin=RequestOrigin.LOCAL_DESKTOP_GUI,
+            role=UserRole.OWNER if self._owner_session_active_cached else (
+                UserRole.LOCAL_OPERATOR if self._local_operator_cached else UserRole.UNKNOWN
+            ),
+            source="initialization"
+        )
 
         self._enhanced_live = True  # proactive audio; auto-disabled if the server rejects it
         self._tuned_live    = True  # turn-taking / media / thinking knobs; same fallback
@@ -1390,23 +1407,26 @@ class JarvisLive:
         if not text:
             return
         try:
-            from core.permissions import (
-                set_current_speaker,
-                UserRole,
-                set_request_origin,
-                RequestOrigin,
-                is_local_operator_mode_enabled,
-            )
-            from core.owner_session import get_owner_session
-            set_request_origin(RequestOrigin.LOCAL_DESKTOP_GUI)
             owner_sess = get_owner_session()
             if owner_sess.is_owner_session_active():
                 owner_sess.touch()
-                set_current_speaker(UserRole.OWNER)
+                active_role = UserRole.OWNER
+                self._owner_session_active_cached = True
             elif is_local_operator_mode_enabled():
-                set_current_speaker(UserRole.LOCAL_OPERATOR)
+                active_role = UserRole.LOCAL_OPERATOR
+                self._local_operator_cached = True
             else:
-                set_current_speaker(UserRole.TEMPORARY_GUEST)
+                active_role = UserRole.TEMPORARY_GUEST
+
+            set_request_origin(RequestOrigin.LOCAL_DESKTOP_GUI)
+            set_current_speaker(active_role)
+            req_ctx = make_request_context(
+                origin=RequestOrigin.LOCAL_DESKTOP_GUI,
+                role=active_role,
+                source="gui_text"
+            )
+            set_request_context(req_ctx)
+            self._active_request_context = req_ctx
         except Exception:
             pass
 
@@ -1891,6 +1911,32 @@ class JarvisLive:
 
         return out
 
+    async def _do_shutdown_flow(self):
+        async def _goodbye():
+            if not self.session:
+                return
+            try:
+                if self._turn_done_event:
+                    self._turn_done_event.clear()
+                await self.session.send_client_content(
+                    turns={"role": "user", "parts": [{"text": "Say a brief natural goodbye to the user."}]},
+                    turn_complete=True,
+                )
+                if self._turn_done_event:
+                    await asyncio.wait_for(self._turn_done_event.wait(), timeout=8.0)
+                deadline = time.monotonic() + 6.0
+                while time.monotonic() < deadline:
+                    with self._speaking_lock:
+                        if not self._is_speaking:
+                            break
+                    await asyncio.sleep(0.2)
+                await asyncio.sleep(0.4)
+            except Exception:
+                await asyncio.sleep(1.5)
+        await asyncio.gather(_goodbye(), self._wrap_up())
+        self._stop_engines()
+        _exit_process(0)
+
     async def _execute_tool(self, fc) -> types.FunctionResponse:
         name = fc.name
         args = dict(fc.args or {})
@@ -1899,6 +1945,40 @@ class JarvisLive:
         _t_tool = time.monotonic()
         self.ui.set_state("THINKING")
 
+        active_ctx = getattr(self, "_active_request_context", None) or get_request_context()
+        tool_tier = ACTION_SECURITY_LEVELS.get(name, SecurityTier.AUTHORIZED)
+
+        # Fail-closed permission gate for all inline, action, and plugin tools
+        allowed, reason = check_permission(tool_tier, name, parameters=args, context=active_ctx)
+        if not allowed:
+            # Route destructive Local Operator shutdown to human confirmation banner
+            if name == "shutdown_jarvis" and active_ctx.role == UserRole.LOCAL_OPERATOR and active_ctx.origin in (RequestOrigin.LOCAL_DESKTOP_GUI, RequestOrigin.LOCAL_MICROPHONE):
+                self.ui.write_log("SYS: Shutdown requested — awaiting on-screen human confirmation.")
+                def _confirmed_shutdown():
+                    self.ui.write_log("SYS: Human confirmed shutdown.")
+                    self._keep_task(asyncio.create_task(self._do_shutdown_flow()))
+                    return "JARVIS shutdown initiated."
+                banner_prompt = confirm_gate.request(
+                    key="shutdown_jarvis",
+                    title="Shut Down JARVIS",
+                    detail="Terminate JARVIS process and voice session.",
+                    run=_confirmed_shutdown
+                )
+                if not self.ui.muted:
+                    self.ui.set_state("LISTENING")
+                return types.FunctionResponse(
+                    id=fc.id, name=name,
+                    response={"result": banner_prompt}
+                )
+
+            self.ui.write_log(f"SEC: Blocked '{name}' — {reason}")
+            if not self.ui.muted:
+                self.ui.set_state("LISTENING")
+            return types.FunctionResponse(
+                id=fc.id,
+                name=name,
+                response={"result": f"Access denied: {reason}"}
+            )
 
         if name == "save_memory":
             category = args.get("category", "notes")
@@ -1992,36 +2072,9 @@ class JarvisLive:
                     result = "Specify action (add/remove/list) and a topic."
 
             elif name == "shutdown_jarvis":
-                self.ui.write_log("SYS: Shutdown requested.")
-                async def _do_shutdown():
-                    # The goodbye is said while the summary is written, and the
-                    # process ends once the goodbye has been HEARD — a fixed 1.5 s
-                    # from sending used to cut it off mid-word.
-                    async def _goodbye():
-                        if not self.session:
-                            return
-                        try:
-                            if self._turn_done_event:
-                                self._turn_done_event.clear()
-                            await self.session.send_client_content(
-                                turns={"role": "user", "parts": [{"text": "Say a brief natural goodbye to the user."}]},
-                                turn_complete=True,
-                            )
-                            if self._turn_done_event:
-                                await asyncio.wait_for(self._turn_done_event.wait(), timeout=8.0)
-                            deadline = time.monotonic() + 6.0
-                            while time.monotonic() < deadline:
-                                with self._speaking_lock:
-                                    if not self._is_speaking:
-                                        break
-                                await asyncio.sleep(0.2)
-                            await asyncio.sleep(0.4)
-                        except Exception:
-                            await asyncio.sleep(1.5)
-                    await asyncio.gather(_goodbye(), self._wrap_up())
-                    self._stop_engines()
-                    _exit_process(0)
-                self._keep_task(asyncio.create_task(_do_shutdown()))
+                self.ui.write_log("SYS: Shutdown requested by verified Owner.")
+                self._keep_task(asyncio.create_task(self._do_shutdown_flow()))
+                result = "Shutting down JARVIS now, Sir."
 
             elif self._action_registry.has(name):
                 # file_processor: fall back to the currently-uploaded file when none is given
@@ -2171,7 +2224,6 @@ class JarvisLive:
                 return
 
             # Suppression check: Do not stream mic while internal alerts/timers/say sound
-            from core.echo import is_mic_suppressed
             if is_mic_suppressed():
                 return
 
@@ -2232,24 +2284,17 @@ class JarvisLive:
 
             # ── Request Origin & Speaker Identity (Microphone Path) ───────────
             # Assign LOCAL_MICROPHONE origin and LOCAL_OPERATOR (or OWNER if session active)
-            # unconditionally so that microphone requests are never left UNKNOWN or unassigned.
-            try:
-                from core.permissions import (
-                    set_current_speaker,
-                    UserRole,
-                    set_request_origin,
-                    RequestOrigin,
-                    is_local_operator_mode_enabled,
-                )
-                from core.owner_session import get_owner_session
-                set_request_origin(RequestOrigin.LOCAL_MICROPHONE)
-                owner_sess = get_owner_session()
-                if owner_sess and owner_sess.is_owner_session_active():
-                    set_current_speaker(UserRole.OWNER)
-                elif is_local_operator_mode_enabled():
-                    set_current_speaker(UserRole.LOCAL_OPERATOR)
-            except Exception:
-                pass
+            # using cached booleans with ZERO dynamic imports or disk I/O.
+            active_role = UserRole.OWNER if self._owner_session_active_cached else (
+                UserRole.LOCAL_OPERATOR if self._local_operator_cached else UserRole.UNKNOWN
+            )
+            set_request_origin(RequestOrigin.LOCAL_MICROPHONE)
+            set_current_speaker(active_role)
+            self._active_request_context = make_request_context(
+                origin=RequestOrigin.LOCAL_MICROPHONE,
+                role=active_role,
+                source="microphone"
+            )
 
             # ── Voice Match / Speaker Verification gate (Non-Blocking Worker) ──
             # When Voice Match is enabled and calibrated, dispatch verification to a background worker
@@ -2275,8 +2320,8 @@ class JarvisLive:
             if not self.ui.muted and not self._phone_active:
                 data = indata.tobytes()
                 def _safe_put_audio(d):
-                    # Keep queue shallow to guarantee low latency (<300ms)
-                    while self.out_queue.qsize() >= 25:
+                    # Strict low latency ceiling: 4 blocks * 64ms = 256ms max backlog
+                    while self.out_queue.qsize() >= 4:
                         try:
                             self.out_queue.get_nowait()
                         except Exception:
@@ -2285,6 +2330,7 @@ class JarvisLive:
                         self.out_queue.put_nowait({"data": d, "mime_type": "audio/pcm"})
                     except Exception:
                         pass
+                loop.call_soon_threadsafe(_safe_put_audio, data)
                 loop.call_soon_threadsafe(_safe_put_audio, data)
 
                 # Feed the live mic level to the HUD so the waveform reacts to
@@ -3077,15 +3123,21 @@ class JarvisLive:
                 if not text:
                     continue
                 try:
-                    from core.permissions import set_current_speaker, UserRole, set_request_origin, RequestOrigin
-                    from core.owner_session import get_owner_session
-                    set_request_origin(RequestOrigin.REMOTE_HTTP)
                     owner_sess = get_owner_session()
                     if owner_sess.is_owner_session_active():
                         owner_sess.touch()
-                        set_current_speaker(UserRole.OWNER)
+                        role = UserRole.OWNER
                     else:
-                        set_current_speaker(UserRole.TEMPORARY_GUEST)
+                        role = UserRole.TEMPORARY_GUEST
+                    set_request_origin(RequestOrigin.REMOTE_HTTP)
+                    set_current_speaker(role)
+                    ctx = make_request_context(
+                        origin=RequestOrigin.REMOTE_HTTP,
+                        role=role,
+                        source="remote_http"
+                    )
+                    set_request_context(ctx)
+                    self._active_request_context = ctx
                 except Exception:
                     pass
                 if self._wake_enabled and not self._awake:
@@ -3275,25 +3327,28 @@ class JarvisLive:
 
         # ── Startup Dual Biometric Owner Authentication ────────────────────
         try:
-            from core.dual_biometric import get_dual_biometric_engine
-            db_engine = get_dual_biometric_engine()
-            db_status = db_engine.get_enrollment_status()
-            if db_status.is_fully_enrolled:
-                cam_ok, cam_msg = db_engine._face_engine.check_camera_availability()
-                if cam_ok:
-                    face_res = db_engine._face_engine.analyze_startup_owner_presence()
-                    if face_res.face_detected and face_res.is_owner_match:
-                        greeting = db_engine._face_engine.generate_startup_greeting(face_res)
-                        self.ui.write_log(f"SYS: Face Biometrics Verified (128-dim DCT, Liveness: {face_res.liveness_score:.2f}) — {face_res.matched_owner_name}.")
-                        self.ui.write_log("SYS: Dual Biometric Gate active: Owner mode requires verified voice on speech turn.")
-                        self.ui.write_log(f"JARVIS: \"{greeting}\"")
-                        self._startup_greeting = greeting
-                    elif face_res.face_detected and not face_res.is_owner_match:
-                        self.ui.write_log("SYS: Face detected but does not match enrolled owner profile. Access locked.")
-                    elif not face_res.is_live:
-                        self.ui.write_log(f"SYS: Face liveness failed ({face_res.liveness_score:.2f}). Static spoof rejected.")
-                else:
-                    self.ui.write_log("SYS: Camera device unavailable at startup. Owner mode locked.")
+            if is_local_operator_mode_enabled():
+                self.ui.write_log("SYS: Local Operator Mode active — bypassing startup biometric scan. Everyday commands ready.")
+            else:
+                from core.dual_biometric import get_dual_biometric_engine
+                db_engine = get_dual_biometric_engine()
+                db_status = db_engine.get_enrollment_status()
+                if db_status.is_fully_enrolled:
+                    cam_ok, cam_msg = db_engine._face_engine.check_camera_availability()
+                    if cam_ok:
+                        face_res = db_engine._face_engine.analyze_startup_owner_presence()
+                        if face_res.face_detected and face_res.is_owner_match:
+                            greeting = db_engine._face_engine.generate_startup_greeting(face_res)
+                            self.ui.write_log(f"SYS: Face Biometrics Verified (128-dim DCT, Liveness: {face_res.liveness_score:.2f}) — {face_res.matched_owner_name}.")
+                            self.ui.write_log("SYS: Dual Biometric Gate active: Owner mode requires verified voice on speech turn.")
+                            self.ui.write_log(f"JARVIS: \"{greeting}\"")
+                            self._startup_greeting = greeting
+                        elif face_res.face_detected and not face_res.is_owner_match:
+                            self.ui.write_log("SYS: Face detected but does not match enrolled owner profile. Access locked.")
+                        elif not face_res.is_live:
+                            self.ui.write_log(f"SYS: Face liveness failed ({face_res.liveness_score:.2f}). Static spoof rejected.")
+                    else:
+                        self.ui.write_log("SYS: Camera device unavailable at startup. Owner mode locked.")
         except Exception as e:
             print(f"[DualBiometric] Startup authentication check: {e}")
 
@@ -3354,7 +3409,7 @@ class JarvisLive:
 
                     self.session          = session
                     self.audio_in_queue   = asyncio.Queue()
-                    self.out_queue        = asyncio.Queue(maxsize=30)
+                    self.out_queue        = asyncio.Queue(maxsize=5)
                     self._turn_done_event = asyncio.Event()
                     self._rx_deadline     = None
 

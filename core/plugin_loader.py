@@ -129,9 +129,10 @@ class PluginRegistry:
 
         # H3.0 Multi-User Permission & Security Guardrail
         try:
-            from core.permissions import check_permission, SecurityTier
+            from core.permissions import check_permission, SecurityTier, get_request_context
             # Plugins default to AUTHORIZED tier
-            allowed, reason = check_permission(SecurityTier.AUTHORIZED, f"plugin_{name}", parameters=parameters)
+            active_ctx = get_request_context()
+            allowed, reason = check_permission(SecurityTier.AUTHORIZED, f"plugin_{name}", parameters=parameters, context=active_ctx)
             if not allowed:
                 self._logger(f"[SECURITY] Plugin '{name}' blocked: {reason}")
                 return f"Sorry, this plugin requires authorization: {reason}"

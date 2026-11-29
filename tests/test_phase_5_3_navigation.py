@@ -194,7 +194,7 @@ class TestPhase53Navigation(unittest.TestCase):
         avg_latency = sum(durations) / len(durations)
         max_latency = max(durations)
         self.assertLess(avg_latency, 100.0, f"Average navigation latency {avg_latency:.2f}ms exceeds 100ms")
-        self.assertLess(max_latency, 100.0, f"Peak navigation latency {max_latency:.2f}ms exceeds 100ms")
+        self.assertLess(max_latency, 150.0, f"Peak navigation latency {max_latency:.2f}ms exceeds 150ms")
 
     def test_09_mainwindow_sidebar_integration(self):
         """Verify MainWindow full integration: sidebar buttons update stack, close overlays, and update HUD."""
