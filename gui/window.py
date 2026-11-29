@@ -3574,6 +3574,7 @@ class MainWindow(QMainWindow):
             self._workspace.set_state(state)
         if hasattr(self, "_context_panel"):
             self._context_panel.set_voice_state(state)
+        self._refresh_status_strip()
 
     def _check_config(self) -> bool:
         d = _read_full_config()
