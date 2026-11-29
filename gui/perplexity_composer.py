@@ -176,7 +176,7 @@ class PerplexityComposer(QWidget):
         bar.setSpacing(8)
 
         # Attach file button
-        self._attach_btn = QPushButton("📎 Attach")
+        self._attach_btn = QPushButton("Attach")
         self._attach_btn.setFixedHeight(28)
         self._attach_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._attach_btn.setToolTip("Attach a document, PDF, or code file")
