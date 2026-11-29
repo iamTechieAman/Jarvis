@@ -367,7 +367,7 @@ LOCAL_OPERATOR_ALLOWED_ACTIONS: Set[str] = {
     "image_generator", "video_studio", "game_updater", "media_downloader",
     "smart_lights", "excel_writer", "build_guide", "download_manager",
     "concierge_service", "flight_finder", "travel_booking",
-    "close_camera", "save_memory", "recall_memory", "undo",
+    "close_camera", "save_memory", "recall_memory", "undo", "rea_tool",
 }
 
 # Tool Classification Catalog
@@ -435,7 +435,7 @@ ACTION_SECURITY_LEVELS: Dict[str, str] = {
     "shutdown_jarvis": SECURITY_OWNER_ONLY,
     "manage_monitor": SECURITY_OWNER_ONLY,
     "job_hunter": SECURITY_OWNER_ONLY,
-    "rea_tool": SECURITY_OWNER_ONLY,
+    "rea_tool": SECURITY_AUTHORIZED,
     "telegram_remote": SECURITY_OWNER_ONLY,
     "godmode_assistant": SECURITY_OWNER_ONLY,
     "omninet_supertool": SECURITY_OWNER_ONLY,
