@@ -804,7 +804,7 @@ class JarvisLive:
         # _awake gates the mic (see _listen_audio) and the background speakers.
         # It is True whenever wake word is OFF, so default behaviour is unchanged.
         self._wake_enabled     = get_wake_word_enabled()
-        self._awake            = not self._wake_enabled
+        self._awake            = True  # Always start awake and ready in LISTENING mode
         self._wake_detector: WakeWordDetector | None = None
         self._wake_sleep_timeout = WAKE_SLEEP_TIMEOUT
         self._voice_match_buf    = deque(maxlen=16)
@@ -918,27 +918,11 @@ class JarvisLive:
             pass
 
     async def _run_sleep_watch(self) -> None:
-        """Auto-sleep after follow-up window expiry or silence timeout (wake-word mode only)."""
+        """Watchdog for conversation state. Inactivity auto-sleep is disabled so JARVIS stays ready in LISTENING."""
         while True:
-            await asyncio.sleep(1.0)
+            await asyncio.sleep(2.0)
             if not self._wake_enabled or not self._awake:
                 continue
-            # Asleep with no detector running is asleep for good.
-            if not (self._wake_detector and self._wake_detector.ready):
-                continue
-            with self._speaking_lock:
-                speaking = self._is_speaking
-            if speaking:
-                continue
-
-            # 1. Continuous conversation: check if follow-up window expired
-            if self._conv_sm.check_followup_timeout():
-                self.sleep(reason="follow-up timeout")
-                continue
-
-            # 2. General inactivity auto-sleep
-            if (time.monotonic() - self._last_user_speech) > self._wake_sleep_timeout:
-                self.sleep(reason="no speech for 2 minutes")
 
     # ── Wake word: UI callbacks (called from the Qt thread) ──────────────────
 
@@ -954,7 +938,7 @@ class JarvisLive:
                 self.ui.write_log("SYS: Wake word is on, but the detector could not start — "
                                   "listening normally.")
                 return "enabled"
-            self.sleep(reason="wake word enabled")
+            self.ui.write_log("SYS: Wake word active — listening for 'Hey Jarvis'.")
             return "enabled"
         else:
             self._wake_enabled = False
@@ -3419,14 +3403,9 @@ class JarvisLive:
                             self.ui.write_log(
                                 "SYS: Wake word could not start — listening normally instead. "
                                 "Turn WAKE WORD off and on in CONTROLS to set it up again.")
-                    if self._wake_enabled and wake_ok and (first_connect or not self._awake):
-                        self._awake = False
-                        self.ui.set_state("SLEEPING")
-                        self.ui.write_log("SYS: JARVIS online — sleeping. Say 'Hey Jarvis' to wake me.")
-                    else:
-                        self._awake = True
-                        self.ui.set_state("LISTENING")
-                        self.ui.write_log("SYS: JARVIS Mark-LVIII Enterprise online. Contributed by Aman Kumar (@iamTechieAman).")
+                    self._awake = True
+                    self.ui.set_state("LISTENING")
+                    self.ui.write_log("SYS: JARVIS Mark-LVIII Enterprise online — listening.")
 
                     # What this machine will not permit, said once, on screen.
                     #

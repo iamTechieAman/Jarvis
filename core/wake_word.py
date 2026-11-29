@@ -26,8 +26,8 @@ from typing import Callable
 
 # Pretrained openwakeword model that listens for "Hey Jarvis".
 WAKE_MODEL = "hey_jarvis"
-# Score in [0,1]; above this counts as a detection. Tunable per environment.
-DEFAULT_THRESHOLD = 0.40
+# Score in [0,1]; above this counts as a detection. Calibrated for high-sensitivity hands-free detection.
+DEFAULT_THRESHOLD = 0.20
 # Mic frames arrive at 16 kHz int16; this is just the detector's input rate.
 SAMPLE_RATE = 16000
 
@@ -231,22 +231,12 @@ class WakeWordDetector:
                     self._reset_model()
 
                 arr = np.asarray(frame, dtype=np.int16)
-                # 1. Acoustic VAD / Energy gating: skip digital silence (calibrated to 30.0 so human speech is never dropped)
-                rms = float(np.sqrt(np.mean(arr.astype(np.float32) ** 2))) if arr.size > 0 else 0.0
-                if rms < 30.0:
+                if arr.size == 0:
                     continue
 
-                # 2. Acoustic echo prevention: ignore wake word if assistant's own TTS is playing
-                try:
-                    from core.speaker_intelligence import get_speaker_engine
-                    if get_speaker_engine()._tts_reference_active:
-                        continue
-                except Exception:
-                    pass
-
-                # 3. Debounce: don't double trigger within 1.2s of a wake event
+                # Debounce: don't double trigger within 1.0s of a wake event
                 now = time.monotonic()
-                if (now - self._last_detection_time) < 1.2:
+                if (now - self._last_detection_time) < 1.0:
                     continue
 
                 scores = self._model.predict(arr)
