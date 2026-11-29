@@ -2910,7 +2910,8 @@ class MainWindow(QMainWindow):
                 s = self.wake_get_state()
                 return {"ready": bool(s.get("ready")),
                         "enabled": bool(s.get("enabled")),
-                        "awake": bool(s.get("awake"))}
+                        "awake": bool(s.get("awake")),
+                        "detector_running": bool(s.get("detector_running"))}
             except Exception:
                 pass
         # Before JarvisLive has wired its callback (drawer built at startup).
@@ -2921,7 +2922,7 @@ class MainWindow(QMainWindow):
             ready, enabled = is_ready(), get_wake_word_enabled()
         except Exception:
             pass
-        return {"ready": ready, "enabled": enabled, "awake": True}
+        return {"ready": ready, "enabled": enabled, "awake": True, "detector_running": False}
 
     def _refresh_wake_btns(self):
         if not hasattr(self, '_wake_btn'):
