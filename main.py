@@ -869,10 +869,15 @@ class JarvisLive:
             pass
 
     def _wake_state(self) -> dict:
-        # A loaded, running detector is definitively ready; otherwise fall back
-        # to the cheap on-disk model-file check (no Model construction).
-        ready = bool(self._wake_detector and self._wake_detector.ready) or wake_is_ready()
-        return {"enabled": self._wake_enabled, "awake": self._awake, "ready": ready}
+        # Model availability and a live inference worker are different states.
+        detector_running = bool(self._wake_detector and self._wake_detector.ready)
+        model_available = detector_running or wake_is_ready()
+        return {
+            "enabled": self._wake_enabled,
+            "awake": self._awake,
+            "ready": model_available,
+            "detector_running": detector_running,
+        }
 
     def _ensure_wake_detector(self) -> bool:
         """Load the detector once (model loads on first start). Idempotent."""
