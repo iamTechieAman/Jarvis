@@ -144,8 +144,15 @@ class WakeWordDetector:
     def start(self) -> bool:
         """Load the model and spawn the inference thread. Returns True on success.
         Safe to call again — a no-op if already running. Never raises."""
-        if self._running:
+        if self.ready:
             return True
+        # A detector thread can exit unexpectedly while the old boolean remains
+        # set. Never report success for a dead worker or spawn a duplicate.
+        if self._thread is not None and self._thread.is_alive():
+            self._logger("Wake word: previous inference worker is still shutting down.")
+            return False
+        self._running = False
+        self._ready = False
         try:
             from openwakeword.model import Model
             self._model = Model(wakeword_models=[WAKE_MODEL], inference_framework="onnx")
@@ -173,7 +180,9 @@ class WakeWordDetector:
 
     @property
     def ready(self) -> bool:
-        return self._ready
+        """True only while the model is marked ready and its worker is alive."""
+        thread = self._thread
+        return bool(self._ready and self._running and thread is not None and thread.is_alive())
 
     def reset(self) -> None:
         """Forget what was heard so far — call it when the assistant goes to sleep.
