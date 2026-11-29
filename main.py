@@ -1437,8 +1437,15 @@ class JarvisLive:
             response = str(route_res.get("response") or "").strip()
             if route_res.get("handled") and response:
                 source = str(route_res.get("source") or "Specialist Intelligence")
-                domains = route_res.get("domains") or []
+                domains = route_res.get("handled_domains") or route_res.get("domains") or []
                 domain_label = ", ".join(str(x) for x in domains[:4])
+                warnings = route_res.get("warnings") or []
+                if warnings:
+                    response += (
+                        "\\n\\n---\\n\\n**Partial specialist result:** "
+                        + ", ".join(str(w) for w in warnings[:4])
+                        + ". The unavailable specialist result was not fabricated."
+                    )
                 self.ui.write_log(
                     f"JARVIS ({source}): Specialist result ready."
                 )
