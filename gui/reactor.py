@@ -182,13 +182,16 @@ class Reactor3D:
             alpha = 0.16 + 0.80 * (depth_k ** 1.35) + 0.05 * float(twinkle[i])
             alpha = max(0.10, min(1.0, alpha))
 
-            # Color: Pure monochrome starlight white / silver (Perplexity Voice official look)
-            if depth_k > 0.55:
-                pt_col = _with_alpha(white, alpha)
-            elif depth_k > 0.25:
-                pt_col = _with_alpha(QColor("#EDEDED"), alpha * 0.90)
+            # JARVIS identity: restrained teal edge-light, warm-metal mid-depth,
+            # and neutral silver in the far field. Keep the core readable, not neon.
+            if depth_k > 0.78:
+                pt_col = _with_alpha(main, alpha * 0.86)
+            elif depth_k > 0.48:
+                pt_col = _with_alpha(white, alpha * 0.92)
+            elif depth_k > 0.24:
+                pt_col = _with_alpha(acc, alpha * 0.52)
             else:
-                pt_col = _with_alpha(QColor("#C0C0C0"), alpha * 0.75)
+                pt_col = _with_alpha(QColor("#9CA9B3"), alpha * 0.62)
 
             px = float(X_s[i])
             py = float(Y_s[i])
