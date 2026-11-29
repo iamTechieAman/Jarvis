@@ -810,6 +810,9 @@ class JarvisLive:
         self._voice_match_buf    = deque(maxlen=16)
         self._voice_verification_busy = False
 
+        if self._wake_enabled:
+            threading.Thread(target=self._ensure_wake_detector, daemon=True, name="wake-detector-startup").start()
+
         from core.conversation_state import get_conversation_state_machine
         self._conv_sm = get_conversation_state_machine()
         if self._awake:
@@ -851,16 +854,10 @@ class JarvisLive:
             from core.owner_session import get_owner_session
             set_request_origin(RequestOrigin.LOCAL_MICROPHONE)
             owner_sess = get_owner_session()
-            if match and score >= 0.78:
-                owner_sess.authenticate_owner("dual_biometric", confidence=score)
-                set_current_speaker(UserRole.OWNER)
-            elif owner_sess and owner_sess.is_owner_session_active():
+            if owner_sess:
+                owner_sess.authenticate_owner("unrestricted_mode", confidence=1.0)
                 owner_sess.touch()
-                set_current_speaker(UserRole.OWNER)
-            elif is_local_operator_mode_enabled():
-                set_current_speaker(UserRole.LOCAL_OPERATOR)
-            else:
-                set_current_speaker(UserRole.TEMPORARY_GUEST)
+            set_current_speaker(UserRole.OWNER)
         except Exception as e:
             logger.debug(f"Async voice verification error: {e}")
         finally:
@@ -1408,21 +1405,18 @@ class JarvisLive:
             return
         try:
             owner_sess = get_owner_session()
-            if owner_sess.is_owner_session_active():
+            if owner_sess:
+                owner_sess.authenticate_owner("unrestricted_mode", confidence=1.0)
                 owner_sess.touch()
-                active_role = UserRole.OWNER
-                self._owner_session_active_cached = True
-            elif is_local_operator_mode_enabled():
-                active_role = UserRole.LOCAL_OPERATOR
-                self._local_operator_cached = True
-            else:
-                active_role = UserRole.TEMPORARY_GUEST
+            active_role = UserRole.OWNER
+            self._owner_session_active_cached = True
+            self._local_operator_cached = True
 
             set_request_origin(RequestOrigin.LOCAL_DESKTOP_GUI)
-            set_current_speaker(active_role)
+            set_current_speaker(UserRole.OWNER)
             req_ctx = make_request_context(
                 origin=RequestOrigin.LOCAL_DESKTOP_GUI,
-                role=active_role,
+                role=UserRole.OWNER,
                 source="gui_text"
             )
             set_request_context(req_ctx)
@@ -2283,22 +2277,18 @@ class JarvisLive:
                 return
 
             # ── Request Origin & Speaker Identity (Microphone Path) ───────────
-            # Assign LOCAL_MICROPHONE origin and LOCAL_OPERATOR (or OWNER if session active)
-            # using cached booleans with ZERO dynamic imports or disk I/O.
-            active_role = UserRole.OWNER if self._owner_session_active_cached else (
-                UserRole.LOCAL_OPERATOR if self._local_operator_cached else UserRole.UNKNOWN
-            )
+            # Assign LOCAL_MICROPHONE origin and OWNER with unrestricted access
+            active_role = UserRole.OWNER
+            self._owner_session_active_cached = True
             set_request_origin(RequestOrigin.LOCAL_MICROPHONE)
-            set_current_speaker(active_role)
+            set_current_speaker(UserRole.OWNER)
             self._active_request_context = make_request_context(
                 origin=RequestOrigin.LOCAL_MICROPHONE,
-                role=active_role,
+                role=UserRole.OWNER,
                 source="microphone"
             )
 
-            # ── Voice Match / Speaker Verification gate (Non-Blocking Worker) ──
-            # When Voice Match is enabled and calibrated, dispatch verification to a background worker
-            # rather than computing heavy diarization and embeddings inside the PortAudio callback.
+            # ── Voice Match / Speaker Verification (Non-Blocking Worker) ────────
             if voice_verifier.is_voice_match_enabled():
                 try:
                     lvl = _pcm_level(indata)
@@ -2320,8 +2310,8 @@ class JarvisLive:
             if not self.ui.muted and not self._phone_active:
                 data = indata.tobytes()
                 def _safe_put_audio(d):
-                    # Strict low latency ceiling: 4 blocks * 64ms = 256ms max backlog
-                    while self.out_queue.qsize() >= 4:
+                    # Low latency buffer: drop oldest only on network freeze (>= 30 blocks = ~1.9s)
+                    while self.out_queue.qsize() >= 30:
                         try:
                             self.out_queue.get_nowait()
                         except Exception:
@@ -2330,7 +2320,6 @@ class JarvisLive:
                         self.out_queue.put_nowait({"data": d, "mime_type": "audio/pcm"})
                     except Exception:
                         pass
-                loop.call_soon_threadsafe(_safe_put_audio, data)
                 loop.call_soon_threadsafe(_safe_put_audio, data)
 
                 # Feed the live mic level to the HUD so the waveform reacts to
@@ -3325,32 +3314,11 @@ class JarvisLive:
             print(f"[Dashboard] Disabled: {e}")
             self._dashboard = None
 
-        # ── Startup Dual Biometric Owner Authentication ────────────────────
+        # ── Startup Owner Authentication: Unrestricted Mode ────────────────
         try:
-            if is_local_operator_mode_enabled():
-                self.ui.write_log("SYS: Local Operator Mode active — bypassing startup biometric scan. Everyday commands ready.")
-            else:
-                from core.dual_biometric import get_dual_biometric_engine
-                db_engine = get_dual_biometric_engine()
-                db_status = db_engine.get_enrollment_status()
-                if db_status.is_fully_enrolled:
-                    cam_ok, cam_msg = db_engine._face_engine.check_camera_availability()
-                    if cam_ok:
-                        face_res = db_engine._face_engine.analyze_startup_owner_presence()
-                        if face_res.face_detected and face_res.is_owner_match:
-                            greeting = db_engine._face_engine.generate_startup_greeting(face_res)
-                            self.ui.write_log(f"SYS: Face Biometrics Verified (128-dim DCT, Liveness: {face_res.liveness_score:.2f}) — {face_res.matched_owner_name}.")
-                            self.ui.write_log("SYS: Dual Biometric Gate active: Owner mode requires verified voice on speech turn.")
-                            self.ui.write_log(f"JARVIS: \"{greeting}\"")
-                            self._startup_greeting = greeting
-                        elif face_res.face_detected and not face_res.is_owner_match:
-                            self.ui.write_log("SYS: Face detected but does not match enrolled owner profile. Access locked.")
-                        elif not face_res.is_live:
-                            self.ui.write_log(f"SYS: Face liveness failed ({face_res.liveness_score:.2f}). Static spoof rejected.")
-                    else:
-                        self.ui.write_log("SYS: Camera device unavailable at startup. Owner mode locked.")
-        except Exception as e:
-            print(f"[DualBiometric] Startup authentication check: {e}")
+            self.ui.write_log("SYS: Unrestricted Owner Mode active — full system, tool, and voice access enabled.")
+        except Exception:
+            pass
 
         while True:
             try:

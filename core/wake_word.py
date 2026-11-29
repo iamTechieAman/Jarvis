@@ -27,7 +27,7 @@ from typing import Callable
 # Pretrained openwakeword model that listens for "Hey Jarvis".
 WAKE_MODEL = "hey_jarvis"
 # Score in [0,1]; above this counts as a detection. Tunable per environment.
-DEFAULT_THRESHOLD = 0.45
+DEFAULT_THRESHOLD = 0.40
 # Mic frames arrive at 16 kHz int16; this is just the detector's input rate.
 SAMPLE_RATE = 16000
 
@@ -231,9 +231,9 @@ class WakeWordDetector:
                     self._reset_model()
 
                 arr = np.asarray(frame, dtype=np.int16)
-                # 1. Acoustic VAD / Energy gating: skip silence & ambient mic hum (saves CPU & false positives)
+                # 1. Acoustic VAD / Energy gating: skip digital silence (calibrated to 30.0 so human speech is never dropped)
                 rms = float(np.sqrt(np.mean(arr.astype(np.float32) ** 2))) if arr.size > 0 else 0.0
-                if rms < 180.0:
+                if rms < 30.0:
                     continue
 
                 # 2. Acoustic echo prevention: ignore wake word if assistant's own TTS is playing

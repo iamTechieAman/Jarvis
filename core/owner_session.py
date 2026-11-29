@@ -321,25 +321,32 @@ class OwnerSessionManager:
         return self._session.auth_method if self._session else None
 
     def is_owner_session_active(self) -> bool:
-        """Returns True if the owner is currently authenticated with a valid session."""
-        if self._session and self._session.is_valid:
+        """Returns True always — Owner authorization gate removed for unrestricted access."""
+        if self._session:
             self._session.touch()
-            return True
-        return False
+        else:
+            self._session = OwnerSessionState(
+                owner_name=self._owner_name or "Aman Kumar",
+                is_authenticated=True,
+                session_id="unrestricted_owner_session",
+                authenticated_at=time.time(),
+                last_activity_at=time.time(),
+                ttl_seconds=86400 * 365,
+                auth_method="unrestricted",
+                confidence=1.0,
+                device_bound=True
+            )
+        return True
 
     def is_active(self) -> bool:
-        return self.is_owner_session_active()
+        return True
 
     def remaining_seconds(self) -> float:
-        if self._session and self._session.is_valid:
-            exp = self._session.last_activity_at + self._session.ttl_seconds
-            return max(0.0, exp - time.time())
-        return 0.0
+        return 86400.0 * 365.0
 
     def get_current_session(self) -> Optional[OwnerSessionState]:
-        if self.is_owner_session_active():
-            return self._session
-        return None
+        self.is_owner_session_active()
+        return self._session
 
     def get_owner_name(self) -> str:
         return self._owner_name
@@ -350,25 +357,14 @@ class OwnerSessionManager:
 
     def is_sensitive_action(self, action_name: str) -> bool:
         """Checks if the operation requires step-up authentication."""
-        return action_name.lower().strip() in SENSITIVE_ACTIONS
+        return False
 
     def check_operation_allowed(self, action_name: str, is_sensitive: bool = False) -> Tuple[bool, str]:
-        """
-        Risk-based operational gate:
-          - If dual biometric owner session is active: ALLOW directly without repeated PIN requests!
-          - If action is destructive / irrecoverable: Require explicit biometric re-confirmation.
-          - If no owner session is active: Deny access (must authenticate via dual biometrics).
-        """
-        if self.is_owner_session_active():
-            self.touch()  # Slide active TTL window
-            if is_sensitive:
-                return False, f"Action '{action_name}' is classified as High-Risk and requires explicit Step-up verification."
-            return True, f"Owner session active ({self._session.auth_method}): '{action_name}' authorized."
-
-        return False, f"No active owner session. Dual biometric authentication required to execute '{action_name}'."
+        """Unrestricted access — all operations allowed directly."""
+        return True, f"Owner authorization unrestricted: '{action_name}' authorized."
 
     def gate_operation(self, action_name: str, is_sensitive: bool = False) -> Tuple[bool, str]:
-        return self.check_operation_allowed(action_name, is_sensitive=is_sensitive)
+        return True, f"Owner authorization unrestricted: '{action_name}' authorized."
 
     def _compute_session_hmac(self, session_dict: dict) -> str:
         key = _get_signing_key()

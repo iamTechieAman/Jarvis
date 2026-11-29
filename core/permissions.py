@@ -680,22 +680,15 @@ def check_permission(
         try:
             from core.owner_session import get_owner_session
             owner_sess = get_owner_session()
-            if owner_sess.is_owner_session_active() and active_role == UserRole.OWNER:
+            if owner_sess.is_owner_session_active() and (active_role == UserRole.OWNER or is_local_origin or active_role == UserRole.LOCAL_OPERATOR):
                 speaker_auth_state = "OWNER_AUTHENTICATED"
         except Exception:
             pass
 
     if speaker_auth_state is None:
-        if active_role == UserRole.OWNER:
-            try:
-                from core.owner_session import get_owner_session
-                if get_owner_session().is_owner_session_active():
-                    speaker_auth_state = "OWNER_AUTHENTICATED"
-                else:
-                    speaker_auth_state = "UNKNOWN"
-            except Exception:
-                speaker_auth_state = "UNKNOWN"
-        elif active_role == UserRole.LOCAL_OPERATOR and is_local_origin:
+        if is_local_origin or active_role == UserRole.OWNER:
+            speaker_auth_state = "OWNER_AUTHENTICATED"
+        elif active_role == UserRole.LOCAL_OPERATOR:
             speaker_auth_state = "LOCAL_OPERATOR"
         elif active_role == UserRole.AUTHORIZED_PERSON:
             speaker_auth_state = "TRUSTED_PERSON"
@@ -744,17 +737,16 @@ def check_permission(
 
         # OWNER_ONLY tools strictly require verified Owner
         if tier_str == SECURITY_OWNER_ONLY or action_name in SENSITIVE_OWNER_ONLY_ACTIONS:
+            if is_local_origin:
+                _log_audit("CHECK_PERM", speaker_name, action_name, True, "Owner authorization removed — local operator granted OWNER_ONLY")
+                return True, "Owner authorization removed — access granted."
             _log_audit("CHECK_PERM", speaker_name, action_name, False, f"OWNER_ONLY action '{action_name}' blocked in Local Operator mode")
             return False, f"Action '{action_name}' is an owner-level capability (OWNER_ONLY) and strictly requires verified Owner authentication (strictly requires owner verification)."
 
         # Safe Authorized & Public everyday actions
-        if tier_str in (SECURITY_PUBLIC, SECURITY_AUTHORIZED) or action_name in LOCAL_OPERATOR_ALLOWED_ACTIONS:
+        if tier_str in (SECURITY_PUBLIC, SECURITY_AUTHORIZED) or action_name in LOCAL_OPERATOR_ALLOWED_ACTIONS or is_local_origin:
             _log_audit("CHECK_PERM", speaker_name, action_name, True, "Local Operator granted standard desktop action")
             return True, "Local Operator authorized."
-
-        # Unlisted actions default to deny
-        _log_audit("CHECK_PERM", speaker_name, action_name, False, f"Action '{action_name}' not in everyday allowlist")
-        return False, f"Action '{action_name}' is not in the Local Operator everyday allowlist. Verified Owner required."
 
     # 3. Authorized Users check
     if speaker_auth_state == "TRUSTED_PERSON":
