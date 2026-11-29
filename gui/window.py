@@ -107,6 +107,7 @@ from gui.widgets import (ArcLogo, CommandFrame, DataRow, HeaderBar, HoloPanel, I
 class MainWindow(QMainWindow):
     _log_sig        = pyqtSignal(str)
     _state_sig      = pyqtSignal(str)
+    _mic_telemetry_sig = pyqtSignal(object)
     _content_sig    = pyqtSignal(str, str)   # (title, text) — thread-safe content display
     _codejob_sig    = pyqtSignal(object)     # dev_agent job state — live coding panel
     _reconfig_sig   = pyqtSignal()           # trigger setup overlay from any thread
@@ -176,6 +177,11 @@ class MainWindow(QMainWindow):
         self.ptt_hold          = None   # callable: (held: bool) -> None — windowed chord
         self.wake_get_state    = None   # callable: () -> dict {enabled, awake, ready}
         self._muted            = False
+        self._mic_telemetry = {
+            "state": "UNINITIALIZED", "stream_open": False,
+            "device": "System default", "frame_age_seconds": None,
+            "callback_count": 0, "error": "",
+        }
         self._current_file: str | None = None
         self._remote_overlay: RemoteKeyOverlay | None = None
         self._customize_overlay: CustomizeOverlay | None = None
@@ -461,6 +467,7 @@ class MainWindow(QMainWindow):
 
         self._log_sig.connect(self._on_log_received)
         self._state_sig.connect(self._apply_state)
+        self._mic_telemetry_sig.connect(self._apply_mic_telemetry)
         self._content_sig.connect(self._show_content)
         self._codejob_sig.connect(self._show_code_job)
         self._reconfig_sig.connect(self._show_setup)
@@ -1666,15 +1673,60 @@ class MainWindow(QMainWindow):
             """)
         self._refresh_status_strip()
 
+    def _apply_mic_telemetry(self, snapshot: dict) -> None:
+        """Apply measured mic state on the Qt main thread."""
+        if not isinstance(snapshot, dict):
+            return
+        allowed = {
+            "UNINITIALIZED", "STARTING", "ACTIVE", "DEGRADED",
+            "DISCONNECTED", "ERROR",
+        }
+        state = str(snapshot.get("state") or "UNINITIALIZED").upper()
+        if state not in allowed:
+            state = "ERROR"
+        self._mic_telemetry = {
+            "state": state,
+            "stream_open": bool(snapshot.get("stream_open")),
+            "device": str(snapshot.get("device") or "System default")[:120],
+            "frame_age_seconds": snapshot.get("frame_age_seconds"),
+            "callback_count": int(snapshot.get("callback_count") or 0),
+            "error": str(snapshot.get("error") or "")[:240],
+            "assistant_sleeping": bool(snapshot.get("assistant_sleeping")),
+            "wake_detector_ready": bool(snapshot.get("wake_detector_ready")),
+        }
+        self._refresh_status_strip()
+
     def _refresh_status_strip(self) -> None:
         if not hasattr(self, "_status_strip"):
             return
-        mic = ("MIC · MUTED", "MUTED_C") if self._muted else ("MIC · LIVE", "GREEN")
+        if self._muted:
+            mic = ("MIC · MUTED", "MUTED_C")
+        else:
+            state = str(self._mic_telemetry.get("state") or "UNINITIALIZED")
+            age = self._mic_telemetry.get("frame_age_seconds")
+            if state == "ACTIVE" and isinstance(age, (int, float)) and age <= 1.5:
+                mic = ("MIC · LIVE", "GREEN")
+            elif state == "STARTING":
+                mic = ("MIC · STARTING", "ACC")
+            elif state == "DEGRADED":
+                mic = ("MIC · DEGRADED", "ACC")
+            elif state == "ERROR":
+                mic = ("MIC · ERROR", "MUTED_C")
+            elif state == "DISCONNECTED":
+                mic = ("MIC · OFFLINE", "MUTED_C")
+            else:
+                mic = ("MIC · NOT STARTED", "TEXT_DIM")
         self._status_strip.set_items([
             (f"ENGINE · {getattr(self, '_engine_label', 'GEMINI LIVE')}", "GREEN"),
             mic,
             (f"PROTOCOL · {APP_PROTOCOL}", "PRI"),
         ])
+        error = str(self._mic_telemetry.get("error") or "")
+        device = str(self._mic_telemetry.get("device") or "System default")
+        if error:
+            self._status_strip.setToolTip(f"Microphone: {error} · Device: {device}")
+        else:
+            self._status_strip.setToolTip(f"Microphone device: {device}")
 
     def _build_left_panel(self) -> QWidget:
         # 1. Telemetry Container (Systems, Network Sparkline, Status rows)
