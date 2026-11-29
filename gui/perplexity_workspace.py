@@ -23,33 +23,36 @@ from gui.style import DISPLAY_CSS, MONO_CSS, hud_font, px_font, scroll_css
 from gui.theme import C
 
 
-class SuggestionPill(QPushButton):
-    """Clickable suggestion chip on the welcome screen."""
-
-    def __init__(self, icon: str, text: str, parent=None):
+class SuggestionAction(QPushButton):
+    """Low-chrome task launcher; visually a command row, not a generic card chip."""
+    def __init__(self, text: str, parent=None):
         super().__init__(parent)
-        self.setText(f"{icon}  {text}".replace("&", "&&"))
+        self._command = text
+        self.setText(f"{text}    →".replace("&", "&&"))
+        self.setAccessibleName(f"Run suggested task: {text}")
         self.setToolTip(text)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.setFixedHeight(38)
+        self.setMinimumHeight(40)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setStyleSheet(f"""
             QPushButton {{
-                background: {C.PANEL};
-                color: {C.TEXT};
-                border: 1px solid {C.BORDER};
-                border-radius: 8px;
-                padding: 0 14px;
+                background: transparent;
+                color: {C.TEXT_MED};
+                border: none;
+                border-bottom: 1px solid {C.BORDER};
+                border-radius: 0px;
+                padding: 8px 8px;
                 font-family: {DISPLAY_CSS};
                 font-size: 12px;
                 font-weight: 500;
                 text-align: left;
             }}
             QPushButton:hover {{
-                background: {C.HOVER};
-                border-color: {C.BORDER_B};
-                color: {C.WHITE};
+                background: {C.PANEL2};
+                color: {C.TEXT};
+                border-bottom: 1px solid {C.PRI};
             }}
+            QPushButton:focus {{ border: 1px solid {C.PRI}; }}
         """)
 
 
@@ -598,14 +601,14 @@ class PerplexityWorkspace(QWidget):
         hero_lay.setSpacing(12)
         hero_lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        h_title = QLabel("Good to see you. How can I help?")
+        h_title = QLabel("Search first. Verify the sources.")
         h_title.setFont(px_font(24, QFont.Weight.Bold))
         h_title.setStyleSheet(f"color: {C.WHITE}; background: transparent;")
         h_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         h_title.setWordWrap(True)
         hero_lay.addWidget(h_title)
 
-        h_sub = QLabel("Search the web, solve complex academic assignments, or analyze code with real citations.")
+        h_sub = QLabel("Research current information, compare sources and inspect the evidence.")
         h_sub.setFont(px_font(13))
         h_sub.setStyleSheet(f"color: {C.TEXT_MED}; background: transparent;")
         h_sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -619,25 +622,23 @@ class PerplexityWorkspace(QWidget):
         self._search_grid_w.setStyleSheet("background: transparent;")
         self._search_grid = QGridLayout(self._search_grid_w)
         self._search_grid.setContentsMargins(0, 10, 0, 10)
-        self._search_grid.setSpacing(10)
+        self._search_grid.setHorizontalSpacing(28)
+        self._search_grid.setVerticalSpacing(2)
 
         suggestions = [
-            ("📊", "Build an expense spreadsheet for this month (.xlsx)"),
-            ("🖥️", "What is currently on my screen? (Autonomous vision)"),
-            ("🧹", "Tidy up my desktop into organized categories"),
-            ("💡", "Turn my desk light to Arc Blue at 80% brightness"),
-            ("📱", "Connect 24/7 Telegram phone assistant bridge"),
-            ("🎟️", "Find movie showtimes tonight & check ticket booking"),
-            ("💼", "Search software engineer jobs & email application"),
-            ("🛠️", "Prepare an optimal PC build guide for $1500"),
+            "Find current information on a topic and cite the sources",
+            "Compare two technical approaches using recent evidence",
+            "Summarize an attached PDF or document",
+            "Explain this code error or stack trace",
+            "Review the code in my selected folder",
+            "Build a study guide from the material I attach",
         ]
         self._search_pills = []
-        for idx, (icon, text) in enumerate(suggestions):
-            pill = SuggestionPill(icon, text)
-            pill.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-            pill.clicked.connect(lambda _, t=text: self.prompt_selected.emit(t))
-            self._search_pills.append(pill)
-            self._search_grid.addWidget(pill, idx // 2, idx % 2)
+        for idx, text in enumerate(suggestions):
+            action = SuggestionAction(text)
+            action.clicked.connect(lambda _, t=text: self.prompt_selected.emit(t))
+            self._search_pills.append(action)
+            self._search_grid.addWidget(action, idx // 2, idx % 2)
 
         hero_lay.addWidget(self._search_grid_w, alignment=Qt.AlignmentFlag.AlignCenter)
         self._search_lay.addWidget(self._search_hero)
@@ -675,14 +676,14 @@ class PerplexityWorkspace(QWidget):
         c_hero_lay.setSpacing(12)
         c_hero_lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        c_title = QLabel("JARVIS Personal Assistant")
+        c_title = QLabel("JARVIS COMMAND WORKSPACE")
         c_title.setFont(px_font(24, QFont.Weight.Bold))
         c_title.setStyleSheet(f"color: {C.WHITE}; background: transparent;")
         c_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         c_title.setWordWrap(True)
         c_hero_lay.addWidget(c_title)
 
-        c_sub = QLabel("Autonomous coding agent, document studio, system diagnostics, and communication hub.")
+        c_sub = QLabel("Work with code, files, system status and on-screen context using connected tools.")
         c_sub.setFont(px_font(13))
         c_sub.setStyleSheet(f"color: {C.TEXT_MED}; background: transparent;")
         c_sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -695,23 +696,23 @@ class PerplexityWorkspace(QWidget):
         self._chat_grid_w.setStyleSheet("background: transparent;")
         self._chat_grid = QGridLayout(self._chat_grid_w)
         self._chat_grid.setContentsMargins(0, 10, 0, 10)
-        self._chat_grid.setSpacing(10)
+        self._chat_grid.setHorizontalSpacing(28)
+        self._chat_grid.setVerticalSpacing(2)
 
         chat_suggestions = [
-            ("📊", "Build an expense spreadsheet for this month (.xlsx)"),
-            ("🖥️", "What is currently on my screen? (Read & Click)"),
-            ("🧹", "Tidy up my desktop into organized categories"),
-            ("🎮", "Scan my Steam library and update installed games"),
-            ("🎟️", "Find movie showtimes tonight & reserve tickets"),
-            ("💼", "Search software engineering roles & draft resume"),
+            "Inspect my current screen and answer a question about it",
+            "Check CPU, memory, disk and network usage",
+            "Review the code in my selected folder",
+            "Create a small project in my selected folder",
+            "Summarize the document I attach",
+            "Search the web and summarize recent sources",
         ]
         self._chat_pills = []
-        for idx, (icon, text) in enumerate(chat_suggestions):
-            pill = SuggestionPill(icon, text)
-            pill.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-            pill.clicked.connect(lambda _, t=text: self.prompt_selected.emit(t))
-            self._chat_pills.append(pill)
-            self._chat_grid.addWidget(pill, idx // 2, idx % 2)
+        for idx, text in enumerate(chat_suggestions):
+            action = SuggestionAction(text)
+            action.clicked.connect(lambda _, t=text: self.prompt_selected.emit(t))
+            self._chat_pills.append(action)
+            self._chat_grid.addWidget(action, idx // 2, idx % 2)
 
         c_hero_lay.addWidget(self._chat_grid_w, alignment=Qt.AlignmentFlag.AlignCenter)
         self._chat_lay.addWidget(self._chat_hero)
