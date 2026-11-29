@@ -1447,7 +1447,7 @@ class JarvisLive:
                 warnings = route_res.get("warnings") or []
                 if warnings:
                     response += (
-                        "\\n\\n---\\n\\n**Partial specialist result:** "
+                        "\n\n---\n\n**Partial specialist result:** "
                         + ", ".join(str(w) for w in warnings[:4])
                         + ". The unavailable specialist result was not fabricated."
                     )
