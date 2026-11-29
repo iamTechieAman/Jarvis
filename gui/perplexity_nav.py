@@ -160,13 +160,14 @@ class NavItemButton(QPushButton):
         self.setFixedHeight(38)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._update_text()
+        self.setAccessibleName(self._label_str)
         self._apply_style()
 
     def set_collapsed(self, collapsed: bool):
         self._collapsed = collapsed
         self._update_text()
         if collapsed:
-            self.setToolTip(f"{self._icon_str}  {self._label_str}")
+            self.setToolTip(self._label_str)
         else:
             self.setToolTip("")
         self._apply_style()
@@ -213,6 +214,7 @@ class NavItemButton(QPushButton):
                     border-color: {C.BORDER_B};
                     color: {C.WHITE};
                 }}
+                QPushButton:focus {{ border: 1px solid {C.PRI}; }}
             """)
         elif self._active:
             # Active navigation tab
@@ -233,6 +235,7 @@ class NavItemButton(QPushButton):
                     color: {C.WHITE};
                     background: {C.HOVER};
                 }}
+                QPushButton:focus {{ border: 1px solid {C.PRI}; }}
             """)
         else:
             # Regular inactive tab
@@ -253,6 +256,7 @@ class NavItemButton(QPushButton):
                     color: {C.TEXT};
                     border: 1px solid {C.BORDER};
                 }}
+                QPushButton:focus {{ border: 1px solid {C.PRI}; }}
             """)
 
 
@@ -318,7 +322,7 @@ class PerplexitySidebar(QWidget):
         root.addLayout(hdr)
 
         # ── Primary Action: New Thread / Search ───────────────────────────
-        self._btn_new = NavItemButton("+", "New Thread", is_action=True)
+        self._btn_new = NavItemButton("plus", "New Thread", is_action=True)
         self._btn_new.setToolTip("Start a new search or conversation  [Cmd+K]")
         self._btn_new.clicked.connect(self.new_chat_clicked.emit)
         root.addWidget(self._btn_new)
