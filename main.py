@@ -1395,71 +1395,118 @@ class JarvisLive:
                 getattr(self._dashboard, "_bind_error", "") or "")
 
     def _on_text_command(self, text: str):
-        if not text:
+        """Queue UI text input onto the asyncio loop without blocking Qt."""
+        if not text or not self._loop:
             return
+        try:
+            return asyncio.run_coroutine_threadsafe(
+                self._dispatch_text_command(str(text)), self._loop
+            )
+        except Exception as exc:
+            self.ui.write_log(f"SYS: Could not queue text command: {exc}")
+            return None
+
+    async def _dispatch_text_command(self, text: str) -> None:
+        """Resolve context and specialists off the Qt thread, then dispatch once."""
         try:
             from core.permissions import set_current_speaker, UserRole
             set_current_speaker(UserRole.OWNER)
         except Exception:
             pass
 
-        # ── H3.5 Smart Context & Short-Hint Resolution ────────────────────
+        # Short-hint resolution is local and bounded; specialist calls can perform
+        # model/network work and therefore must never run on the GUI thread.
         try:
             from core.context_resolver import get_context_resolver
             resolver = get_context_resolver()
             resolved = resolver.resolve(text)
             resolver.record_turn("user", text)
             if resolved.is_short_hint and resolved.resolved_query != text:
-                print(f"[ContextResolver] Short hint '{text}' → '{resolved.resolved_query}'")
+                print(f"[ContextResolver] Short hint {text!r} → {resolved.resolved_query!r}")
                 text = resolved.resolved_query
-        except Exception:
-            pass
+        except Exception as exc:
+            self.ui.write_log(f"SYS: Context resolution skipped: {str(exc)[:160]}")
 
-        # ── H3.5 Specialist GPT Routing ───────────────────────────────────
         try:
             from core.specialist_orchestrator import get_specialist_orchestrator
             orchestrator = get_specialist_orchestrator()
-            route_res = orchestrator.route_query(text)
-            if route_res.get("handled") and route_res.get("response"):
-                resp = route_res["response"]
-                src = route_res.get("source", "Specialist Intelligence")
-                self.ui.write_log(f"JARVIS ({src}): Answering inquiry...")
-                if hasattr(self.ui, "show_content"):
-                    self.ui.show_content(f"Specialist — {src}", resp)
-                self.speak(f"Sir, here is the specialized analysis for {text[:45]}.")
+            self.ui.set_state("THINKING")
+            route_res = await asyncio.wait_for(
+                asyncio.to_thread(orchestrator.route_query, text), timeout=45.0
+            )
+            response = str(route_res.get("response") or "").strip()
+            if route_res.get("handled") and response:
+                source = str(route_res.get("source") or "Specialist Intelligence")
+                domains = route_res.get("domains") or []
+                domain_label = ", ".join(str(x) for x in domains[:4])
+                self.ui.write_log(
+                    f"JARVIS ({source}): Specialist result ready."
+                )
+                self.ui.show_content(
+                    f"Specialist Analysis · {domain_label or source}", response
+                )
+                self.speak(
+                    "The specialist analysis is ready in the workspace. "
+                    "I have kept the source visible for you."
+                )
                 return
-        except Exception:
-            pass
+        except asyncio.TimeoutError:
+            self.ui.write_log(
+                "SYS: Specialist analysis timed out; continuing with the main assistant."
+            )
+        except Exception as exc:
+            self.ui.write_log(
+                f"SYS: Specialist route unavailable; using the main assistant ({str(exc)[:140]})."
+            )
 
         if self._wake_enabled and not self._awake:
             self.wake(reason="typed command")
         if not self._loop:
             return
+
         if not self.session:
-            print(f"[JARVIS] 💬 Queued command while connecting: {text}")
-            self.ui.write_log(f"SYS: Dispatching '{text}'...")
+            self.ui.write_log(f"SYS: Connecting to dispatch {text[:90]!r}…")
             self._conn_backoff = 1
             self.request_reconnect(keep_context=True, reason="text command")
+
             async def _dispatch_when_ready():
-                for _ in range(60):
+                for _ in range(100):
                     if self.session:
-                        await self.session.send_client_content(
-                            turns={"role": "user", "parts": [{"text": text}]},
-                            turn_complete=True
-                        )
-                        return
+                        try:
+                            self.ui.set_state("THINKING")
+                            await self.session.send_client_content(
+                                turns={"role": "user", "parts": [{"text": text}]},
+                                turn_complete=True,
+                            )
+                            return
+                        except Exception as exc:
+                            self.ui.write_log(
+                                f"SYS: Text dispatch failed after reconnect: {str(exc)[:160]}"
+                            )
+                            self.request_reconnect(
+                                keep_context=True, reason="text dispatch failed"
+                            )
+                            self.ui.set_state("DISCONNECTED")
+                            return
                     await asyncio.sleep(0.1)
-                print(f"[JARVIS] Dropped text command (session timeout): {text}")
-            asyncio.run_coroutine_threadsafe(_dispatch_when_ready(), self._loop)
+                self.ui.write_log(
+                    "SYS: Main model did not reconnect in 10 seconds; command was not sent."
+                )
+                self.ui.set_state("DISCONNECTED")
+
+            self._keep_task(asyncio.create_task(_dispatch_when_ready()))
             return
 
-        asyncio.run_coroutine_threadsafe(
-            self.session.send_client_content(
+        try:
+            self.ui.set_state("THINKING")
+            await self.session.send_client_content(
                 turns={"role": "user", "parts": [{"text": text}]},
-                turn_complete=True
-            ),
-            self._loop
-        )
+                turn_complete=True,
+            )
+        except Exception as exc:
+            self.ui.write_log(f"SYS: Could not send command: {str(exc)[:160]}")
+            self.ui.set_state("DISCONNECTED")
+            self.request_reconnect(keep_context=True, reason="text command send failed")
 
     def _tail_active(self) -> bool:
         """True while the speakers may still be finishing our last sentence."""
