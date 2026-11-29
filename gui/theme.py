@@ -120,6 +120,7 @@ class C:
     GREEN     = "#78C99A"
     GREEN_D   = "#28533D"
     RED       = "#ED8585"
+    ERR       = "#ED8585"
     MUTED_C   = "#ED8585"
     TEXT      = "#F2F3F2"
     TEXT_MED  = "#B9C3CC"
