@@ -624,6 +624,18 @@ class JarvisLive:
         # reconnect: a dropped connection is not news about Wayland.
         self._platform_notes_shown = False
         self.ui             = ui
+        # Microphone telemetry is based on the actual sounddevice stream and
+        # callback freshness, never inferred from the UI mute flag.
+        self._mic_telemetry_lock = threading.Lock()
+        self._mic_telemetry = {
+            "state": "UNINITIALIZED",
+            "stream_open": False,
+            "device": "System default",
+            "last_callback_monotonic": 0.0,
+            "callback_count": 0,
+            "callback_status": "",
+            "error": "",
+        }
         self._asst_name     = "JARVI    S"   # updated each session from config
         self.session              = None
         self.audio_in_queue       = None
@@ -808,6 +820,53 @@ class JarvisLive:
         self.ui.on_wake_install  = self._ui_wake_install  # () -> (ok, msg)
 
     # ── Wake word: state machine ─────────────────────────────────────────────
+
+    def _set_mic_telemetry_state(self, state: str, *, stream_open=None,
+                                 device=None, error=None) -> None:
+        """Update microphone lifecycle state outside the real-time callback."""
+        with self._mic_telemetry_lock:
+            self._mic_telemetry["state"] = str(state or "UNINITIALIZED")
+            if stream_open is not None:
+                self._mic_telemetry["stream_open"] = bool(stream_open)
+            if device is not None:
+                self._mic_telemetry["device"] = str(device or "System default")[:120]
+            if error is not None:
+                self._mic_telemetry["error"] = str(error or "")[:240]
+
+    def _publish_mic_telemetry(self) -> None:
+        """Send a measured snapshot to the Qt thread through JarvisUI."""
+        now = time.monotonic()
+        with self._mic_telemetry_lock:
+            snapshot = dict(self._mic_telemetry)
+        last = float(snapshot.get("last_callback_monotonic") or 0.0)
+        age = (now - last) if last else None
+        snapshot["frame_age_seconds"] = age
+        snapshot["assistant_sleeping"] = bool(
+            getattr(self, "_wake_enabled", False)
+            and not getattr(self, "_awake", True)
+        )
+        detector = getattr(self, "_wake_detector", None)
+        snapshot["wake_detector_ready"] = bool(
+            detector is not None and detector.ready
+        )
+        if not snapshot.get("stream_open"):
+            if snapshot.get("state") not in ("ERROR", "DISCONNECTED"):
+                snapshot["state"] = "UNINITIALIZED"
+        elif age is None:
+            snapshot["state"] = "STARTING"
+        elif age > 1.5:
+            snapshot["state"] = "DEGRADED"
+            snapshot["error"] = "No fresh microphone frames received"
+        elif snapshot.get("callback_status"):
+            snapshot["state"] = "DEGRADED"
+            snapshot["error"] = snapshot["callback_status"]
+        else:
+            snapshot["state"] = "ACTIVE"
+            snapshot["error"] = ""
+        try:
+            self.ui.set_mic_telemetry(snapshot)
+        except Exception:
+            pass
 
     def _wake_state(self) -> dict:
         # A loaded, running detector is definitively ready; otherwise fall back
@@ -2021,6 +2080,18 @@ class JarvisLive:
         loop = asyncio.get_event_loop()
 
         def callback(indata, frames, time_info, status):
+            # Real-time callback telemetry: bounded primitive updates only.
+            # Never emit Qt signals, perform I/O, or run inference here.
+            try:
+                with self._mic_telemetry_lock:
+                    self._mic_telemetry["last_callback_monotonic"] = time.monotonic()
+                    self._mic_telemetry["callback_count"] += 1
+                    self._mic_telemetry["callback_status"] = (
+                        str(status)[:160] if status else ""
+                    )
+            except Exception:
+                pass
+
             # ── Wake-word gate ───────────────────────────────────────────────
             # While asleep, the mic audio NEVER goes to Gemini (nothing is
             # streamed, so JARVIS can't respond to speech not addressed to it and
@@ -2170,6 +2241,12 @@ class JarvisLive:
                                 pass
                     loop.call_soon_threadsafe(_safe_put_silence, silence)
 
+        self._set_mic_telemetry_state(
+            "STARTING", stream_open=False,
+            device=get_input_device() or "System default", error=""
+        )
+        self._publish_mic_telemetry()
+
         try:
             def _open_mic(dev):
                 return sd.InputStream(
@@ -2206,11 +2283,31 @@ class JarvisLive:
 
             with _mic_stream:
                 print("[JARVIS] 🎤 Mic stream open")
+                self._set_mic_telemetry_state(
+                    "STARTING", stream_open=True,
+                    device=_mic_name or "System default", error=""
+                )
+                self._publish_mic_telemetry()
+                _last_mic_publish = time.monotonic()
                 while True:
                     await asyncio.sleep(0.1)
+                    _now_mic = time.monotonic()
+                    if _now_mic - _last_mic_publish >= 0.5:
+                        self._publish_mic_telemetry()
+                        _last_mic_publish = _now_mic
         except Exception as e:
+            self._set_mic_telemetry_state(
+                "ERROR", stream_open=False, error=str(e)
+            )
+            self._publish_mic_telemetry()
             print(f"[JARVIS] ❌ Mic: {e}")
             raise
+        finally:
+            with self._mic_telemetry_lock:
+                self._mic_telemetry["stream_open"] = False
+                if self._mic_telemetry.get("state") != "ERROR":
+                    self._mic_telemetry["state"] = "DISCONNECTED"
+            self._publish_mic_telemetry()
 
     async def _flush_pending_vision(self) -> bool:
         """Send a captured frame immediately after its tool response.
