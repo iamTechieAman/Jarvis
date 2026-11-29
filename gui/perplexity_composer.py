@@ -345,19 +345,19 @@ class PerplexityComposer(QWidget):
         state = self._mic_state
         age = self._mic_frame_age
         if self._is_muted:
-            label, color, bg, border = "MIC MUTED", C.RED, "#241417", "#75434A"
+            label, color, bg, border = "MIC MUTED", C.RED, C.PANEL2, C.RED
             status_text = "Input is muted by the user."
         elif state == "ACTIVE" and isinstance(age, (int, float)) and age <= 1.5:
-            label, color, bg, border = "MIC LIVE", C.GREEN, "#13231D", "#3C7858"
+            label, color, bg, border = "MIC LIVE", C.GREEN, C.PANEL2, C.GREEN_D
             status_text = f"Input frames are arriving from {self._mic_device}."
         elif state == "STARTING":
-            label, color, bg, border = "MIC STARTING", C.ACC, "#241F15", "#725A31"
+            label, color, bg, border = "MIC STARTING", C.ACC, C.PANEL2, C.ACC2
             status_text = f"Opening input device: {self._mic_device}."
         elif state == "DEGRADED":
-            label, color, bg, border = "MIC ISSUE", C.ACC, "#241F15", "#725A31"
+            label, color, bg, border = "MIC ISSUE", C.ACC, C.PANEL2, C.ACC2
             status_text = self._mic_error or "The stream is open but fresh audio frames are not arriving."
         elif state in ("ERROR", "DISCONNECTED"):
-            label, color, bg, border = "MIC OFFLINE", C.RED, "#241417", "#75434A"
+            label, color, bg, border = "MIC OFFLINE", C.RED, C.PANEL2, C.RED
             status_text = self._mic_error or "Microphone input is unavailable."
         else:
             label, color, bg, border = "MIC NOT STARTED", C.TEXT_DIM, C.PANEL2, C.BORDER
