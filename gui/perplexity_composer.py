@@ -24,9 +24,11 @@ from gui.theme import C
 
 
 class ComposerTextEdit(QTextEdit):
-    """Text edit that submits on Return (unless Shift is held) and emits text_submitted."""
+    """Text edit that auto-expands from 44px to 160px with multiline input, submits on Return (unless Shift is held), and emits text_submitted."""
 
     text_submitted = pyqtSignal(str)
+    MIN_HEIGHT = 44
+    MAX_HEIGHT = 160
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -35,7 +37,7 @@ class ComposerTextEdit(QTextEdit):
         self.setAcceptRichText(False)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.setFixedHeight(44)
+        self.setFixedHeight(self.MIN_HEIGHT)
         self.setStyleSheet(f"""
             QTextEdit {{
                 background: transparent;
@@ -47,6 +49,30 @@ class ComposerTextEdit(QTextEdit):
                 selection-background-color: {C.PRI_GHO};
             }}
         """)
+        self.textChanged.connect(self._adjust_height)
+
+    def _adjust_height(self) -> None:
+        doc = self.document()
+        if not doc:
+            return
+        line_count = max(1, doc.blockCount())
+        line_spacing = self.fontMetrics().lineSpacing() or 16
+        calc_h = (line_count * line_spacing) + 20
+
+        # If document layout has concrete size, respect it if larger
+        try:
+            doc_size = doc.documentLayout().documentSize().height()
+            if doc_size > 0:
+                calc_h = max(calc_h, int(doc_size) + 16)
+        except Exception:
+            pass
+
+        new_h = max(self.MIN_HEIGHT, min(calc_h, self.MAX_HEIGHT))
+        if self.height() != new_h:
+            self.setFixedHeight(new_h)
+            parent = self.parentWidget()
+            if parent:
+                parent.updateGeometry()
 
     def text(self) -> str:
         """Compatibility shim for QLineEdit.text()."""
@@ -55,6 +81,11 @@ class ComposerTextEdit(QTextEdit):
     def setText(self, t: str) -> None:
         """Compatibility shim for QLineEdit.setText()."""
         self.setPlainText(t)
+        self._adjust_height()
+
+    def clear(self) -> None:
+        super().clear()
+        self.setFixedHeight(self.MIN_HEIGHT)
 
     def keyPressEvent(self, event: QKeyEvent):
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):

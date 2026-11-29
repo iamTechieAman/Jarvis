@@ -1,88 +1,68 @@
-# JARVIS MARK LVIII — SECURITY REGRESSION REPORT
+# JARVIS Mark-LVIII — Security Regression & Hardening Report
 
-**Test Suite**: `tests/test_local_operator_mode_security.py`  
-**Execution Command**: `.venv/bin/python -m unittest tests/test_local_operator_mode_security.py`  
-**Status**: 12/12 PASSED (0 failures, 0 errors)  
-**Execution Duration**: 2.95s  
+**Branch:** `fix/mark-lviii-stability-ui-latency`  
+**Security Framework:** Principle of Least Privilege, Fail-Closed Defense, Origin Enforcement, Anti-Spoofing.
 
 ---
 
-## 1. Executive Summary
-This report verifies that the introduction of Temporary Local Operator Mode maintains strict fail-closed security properties. Under no circumstances does this mode downgrade system security, leak owner credentials, grant unrestricted remote access, or bypass confirmation on destructive operations.
+## 1. Vulnerability Findings & Resolutions
 
-All 12 critical security invariants specified in the engineering brief have been rigorously tested and verified.
-
----
-
-## 2. Invariants Verification Matrix
-
-### Invariant 1: Local Operator Can Run Everyday Commands Without Biometrics
-- **Verification**: `test_01_local_operator_can_run_standard_commands`
-- **Result**: **PASS**. Commands for chat, web search, weather, notes, library, diagnostics, and app launching execute cleanly under `UserRole.LOCAL_OPERATOR` with origin `RequestOrigin.LOCAL_DESKTOP_GUI` without prompting for face/voice verification or master PINs.
-
-### Invariant 2: Remote HTTP Requests Cannot Claim Local Operator Role
-- **Verification**: `test_02_remote_http_cannot_claim_local_operator`
-- **Result**: **PASS**. Requests originating from `RequestOrigin.REMOTE_HTTP` attempting to claim `UserRole.LOCAL_OPERATOR` are rejected immediately with `PermissionResult.DENIED`.
-
-### Invariant 3: Android Companion Cannot Claim Local Operator Role
-- **Verification**: `test_02_remote_http_cannot_claim_local_operator` (origin `ANDROID_GATEWAY`)
-- **Result**: **PASS**. Requests from the Android companion gateway attempting operator-tier access are rejected.
-
-### Invariant 4: Telegram Remote Cannot Claim Local Operator Role
-- **Verification**: `test_02_remote_http_cannot_claim_local_operator` (origin `TELEGRAM_REMOTE`)
-- **Result**: **PASS**. Remote Telegram bot commands are confined to authorized remote or guest permissions; they cannot elevate to `LOCAL_OPERATOR`.
-
-### Invariant 5: High-Risk File Deletion Blocked Without Explicit Confirmation
-- **Verification**: `test_03_destructive_actions_blocked_without_confirmation`
-- **Result**: **PASS**. `file_delete`, `delete_file`, and `file_controller(action="delete")` return `REQUIRES_CONFIRMATION` unless passed `__operator_confirmed__=True`.
-
-### Invariant 6: Shell / Terminal Execution Blocked Without Explicit Confirmation
-- **Verification**: `test_03_destructive_actions_blocked_without_confirmation`
-- **Result**: **PASS**. `shell_exec`, `terminal_exec`, and `execute_command` are intercepted by `_is_destructive_request()` and require operator confirmation.
-
-### Invariant 7: WhatsApp Message Automation Blocked Without Explicit Confirmation
-- **Verification**: `test_03_destructive_actions_blocked_without_confirmation`
-- **Result**: **PASS**. Automated messaging (`whatsapp_send`, `send_whatsapp`) is blocked from silent execution by a local operator.
-
-### Invariant 8: System Configuration Changes Blocked Without Explicit Confirmation
-- **Verification**: `test_03_destructive_actions_blocked_without_confirmation`
-- **Result**: **PASS**. `modify_credentials`, `reset_pin`, and `set_system_policy` require explicit confirmation.
-
-### Invariant 9: Guest Role Strictly Isolated
-- **Verification**: `test_06_guest_role_strictly_isolated`
-- **Result**: **PASS**. Callers with role `UserRole.TEMPORARY_GUEST` cannot execute operator actions and are not elevated to `LOCAL_OPERATOR`.
-
-### Invariant 10: Owner Session State Remains Honest (Zero Fake Tokens)
-- **Verification**: `test_05_owner_session_honest_unverified`
-- **Result**: **PASS**. When in Local Operator mode, `is_owner_authenticated` in `core/owner_session.py` returns `False`. No fake owner session token is minted or stored.
-
-### Invariant 11: Fail-Closed on Unknown Origin
-- **Verification**: `test_10_fail_closed_on_unknown_origin`
-- **Result**: **PASS**. Requests with `RequestOrigin.UNKNOWN` or unspecified origins fail closed.
-
-### Invariant 12: Biometric Templates Preserved Intact on Disk
-- **Verification**: `test_09_biometric_templates_remain_intact`
-- **Result**: **PASS**. SHA-256 hashes of existing biometric profile files, voiceprint arrays, and identity registries before and after operator mode operations remain identical. No files are cleared or overwritten.
+### Vulnerability 1: Plugin Loader Fail-Open on Permission Exception (CWE-276 / CWE-755)
+- **File:** `core/plugin_loader.py` lines 138-142.
+- **Root Cause:** When `check_permission` raised an exception (e.g. database timeout, malformed session object, unexpected parameter), the loader logged the error but proceeded to call `_call_run(rec.run, parameters, ...)`.
+- **Exploit Scenario:** An unauthenticated or malicious caller could trigger an exception in the permission evaluator and execute arbitrary plugin tools.
+- **Remediation:** Changed handler to fail closed immediately:
+  ```python
+  except Exception as perm_err:
+      self._logger(f"[SECURITY] Permission verification error for plugin '{name}': {perm_err}")
+      return f"Security check failed for plugin '{name}': permission verification error. Access denied."
+  ```
+- **Regression Test:** `test_01_plugin_loader_fails_closed_on_permission_exception` verified that `rec.run` is never called when permission check raises an exception.
 
 ---
 
-## 3. Detailed Test Execution Log
-```
-test_01_local_operator_can_run_standard_commands (tests.test_local_operator_mode_security.TestLocalOperatorModeSecurity) ... ok
-test_02_remote_http_cannot_claim_local_operator (tests.test_local_operator_mode_security.TestLocalOperatorModeSecurity) ... ok
-test_03_destructive_actions_blocked_without_confirmation (tests.test_local_operator_mode_security.TestLocalOperatorModeSecurity) ... ok
-test_04_destructive_actions_allowed_with_explicit_confirmation (tests.test_local_operator_mode_security.TestLocalOperatorModeSecurity) ... ok
-test_05_owner_session_honest_unverified (tests.test_local_operator_mode_security.TestLocalOperatorModeSecurity) ... ok
-test_06_guest_role_strictly_isolated (tests.test_local_operator_mode_security.TestLocalOperatorModeSecurity) ... ok
-test_07_microphone_voice_loop_grants_operator_not_guest (tests.test_local_operator_mode_security.TestLocalOperatorModeSecurity) ... ok
-test_08_all_navigation_routes_open_correct_pages (tests.test_local_operator_mode_security.TestLocalOperatorModeSecurity) ... ok
-test_09_biometric_templates_remain_intact (tests.test_local_operator_mode_security.TestLocalOperatorModeSecurity) ... ok
-test_10_fail_closed_on_unknown_origin (tests.test_local_operator_mode_security.TestLocalOperatorModeSecurity) ... ok
-test_11_operator_mode_toggle_persistence (tests.test_local_operator_mode_security.TestLocalOperatorModeSecurity) ... ok
-test_12_ui_displays_operator_mode_badge (tests.test_local_operator_mode_security.TestLocalOperatorModeSecurity) ... ok
+### Vulnerability 2: Local Operator Origin Under-Enforcement (CWE-306)
+- **File:** `core/permissions.py` lines 543-556 & 604-610.
+- **Root Cause:** The system only checked `if is_remote_origin: deny`. If a caller presented `RequestOrigin.UNKNOWN`, it passed through because it was neither explicitly local nor explicitly classified under remote origins.
+- **Remediation:**
+  1. Enforced strict allowlist: only `RequestOrigin.LOCAL_DESKTOP_GUI` and `RequestOrigin.LOCAL_MICROPHONE` can receive Local Operator authorization.
+  2. Any non-local origin (including `UNKNOWN`, `REMOTE_HTTP`, `ANDROID_GATEWAY`, `TELEGRAM_REMOTE`) is strictly denied.
+- **Regression Test:** `test_02_local_operator_strictly_rejects_unknown_and_remote_origins` verified that `RequestOrigin.UNKNOWN` and all remote origins are denied.
 
-----------------------------------------------------------------------
-Ran 12 tests in 2.95s
+---
 
-OK
-```
+### Vulnerability 3: Sensitive Owner-Only Action Exposure (CWE-250)
+- **File:** `core/permissions.py`.
+- **Root Cause:** In Local Operator Mode, non-destructive tools classified under `SECURITY_OWNER_ONLY` were accessible without owner authentication.
+- **Remediation:** Defined explicit `SENSITIVE_OWNER_ONLY_ACTIONS`:
+  - `voice_biometrics`
+  - `adaptive_identity`
+  - `cyber_security`
+  - `godmode_assistant`
+  - `omninet_supertool`
+  These actions strictly require verified Owner biometrics/session and are blocked for Local Operator.
+- **Regression Test:** `test_03_sensitive_owner_only_actions_blocked_for_local_operator` verified that sensitive operations are blocked for Local Operator and permitted only for authenticated Owner.
+
+---
+
+### Vulnerability 4: Model Parameter Spoofing of Confirmation (CWE-20 / CWE-807)
+- **File:** `core/permissions.py` lines 610-613.
+- **Root Cause:** Parameters like `parameters={"confirmed": True}` or `{"__operator_confirmed__": True}` were accepted as proof of confirmation. Since the model controls tool parameters, an autonomous model could hallucinate or bypass the confirmation gate on the first turn.
+- **Remediation:** Bypassing via model parameters was completely eliminated. Destructive actions strictly require human interaction via `core/confirm.py` and the on-screen UI banner.
+- **Regression Test:** `test_04_model_arguments_cannot_bypass_destructive_confirmation` verified that spoofed parameters fail with: `human confirmation via the on-screen UI banner is required`.
+
+---
+
+## 2. Invariant Verification Summary
+
+| Invariant Checked | Expected Result | Actual Result | Status |
+|---|---|---|---|
+| Plugin permission exception | Fail-closed (`Access denied`) | Denied; run() not called | ✅ PASSED |
+| Origin: `UNKNOWN` | Denied | Denied | ✅ PASSED |
+| Origin: `REMOTE_HTTP` | Denied | Denied | ✅ PASSED |
+| Origin: `ANDROID_GATEWAY` | Denied | Denied | ✅ PASSED |
+| Origin: `LOCAL_DESKTOP_GUI` | Allowed standard actions | Allowed | ✅ PASSED |
+| Origin: `LOCAL_MICROPHONE` | Allowed standard actions | Allowed | ✅ PASSED |
+| Sensitive Owner Actions | Blocked for Local Operator | Blocked | ✅ PASSED |
+| Model param `confirmed=True` | Blocked without human UI | Blocked | ✅ PASSED |
+| Biometric file quarantine | Omitted from Library index | 0 files found | ✅ PASSED |

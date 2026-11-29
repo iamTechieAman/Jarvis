@@ -243,6 +243,8 @@ class HudCanvas(QWidget):
         return pm
 
     def _step(self):
+        if not self._on_screen():
+            return
         self._tick += 1
         now = time.time()
 

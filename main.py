@@ -791,6 +791,7 @@ class JarvisLive:
         self._wake_detector: WakeWordDetector | None = None
         self._wake_sleep_timeout = WAKE_SLEEP_TIMEOUT
         self._voice_match_buf    = deque(maxlen=16)
+        self._voice_verification_busy = False
 
         from core.conversation_state import get_conversation_state_machine
         self._conv_sm = get_conversation_state_machine()
@@ -811,6 +812,42 @@ class JarvisLive:
         self.ui.on_wake_toggle   = self._ui_wake_toggle   # (enable: bool) -> str
         self.ui.on_wake_manual   = self._ui_wake_manual   # () -> toggle awake/asleep
         self.ui.on_wake_install  = self._ui_wake_install  # () -> (ok, msg)
+
+    def _async_verify_voice(self, full_speech: np.ndarray) -> None:
+        """Asynchronous worker for speaker diarization & biometric verification off the audio callback."""
+        try:
+            from core.speaker_intelligence import get_speaker_engine
+            diar_res = get_speaker_engine().process_speech_turn(full_speech, SEND_SAMPLE_RATE)
+            if not diar_res.actionable_speech:
+                if diar_res.is_overlapping and hasattr(self.ui, "write_log"):
+                    self.ui.write_log("SYS: Multiple speakers detected. Please repeat your command.")
+                return
+
+            match, score, _ = voice_verifier.verify_speaker(full_speech, SEND_SAMPLE_RATE)
+            from core.permissions import (
+                set_current_speaker,
+                UserRole,
+                set_request_origin,
+                RequestOrigin,
+                is_local_operator_mode_enabled,
+            )
+            from core.owner_session import get_owner_session
+            set_request_origin(RequestOrigin.LOCAL_MICROPHONE)
+            owner_sess = get_owner_session()
+            if match and score >= 0.78:
+                owner_sess.authenticate_owner("dual_biometric", confidence=score)
+                set_current_speaker(UserRole.OWNER)
+            elif owner_sess and owner_sess.is_owner_session_active():
+                owner_sess.touch()
+                set_current_speaker(UserRole.OWNER)
+            elif is_local_operator_mode_enabled():
+                set_current_speaker(UserRole.LOCAL_OPERATOR)
+            else:
+                set_current_speaker(UserRole.TEMPORARY_GUEST)
+        except Exception as e:
+            logger.debug(f"Async voice verification error: {e}")
+        finally:
+            self._voice_verification_busy = False
 
     # ── Wake word: state machine ─────────────────────────────────────────────
 
@@ -2006,10 +2043,12 @@ class JarvisLive:
                     args["folder"] = self.ui.current_file
                     args["mode"] = "improve"
                 from core.owner_session import get_active_session_context
+                import contextvars
                 _sess_ctx = get_active_session_context()
                 _ctx = {"player": self.ui, "speak": self.speak,
                         "response": None, "session_memory": _sess_ctx}
-                r = await loop.run_in_executor(None, lambda: self._action_registry.run(name, args, _ctx))
+                _turn_ctx = contextvars.copy_context()
+                r = await loop.run_in_executor(None, _turn_ctx.run, lambda: self._action_registry.run(name, args, _ctx))
                 result = r or "Done."
                 # web_search: mirror results to the on-screen content panel
                 if (name == "web_search" and r
@@ -2026,9 +2065,12 @@ class JarvisLive:
             else:
                 if self._plugin_registry.has(name):
                     from core.owner_session import get_active_session_context
+                    import contextvars
                     _sess_ctx = get_active_session_context()
+                    _turn_ctx = contextvars.copy_context()
                     r = await loop.run_in_executor(
                         None,
+                        _turn_ctx.run,
                         lambda: self._plugin_registry.run(name, args, player=self.ui, session_memory=_sess_ctx)
                     )
                     result = r or "Done."
@@ -2188,66 +2230,57 @@ class JarvisLive:
             if self._ptt_enabled and not self._ptt_held:
                 return
 
-            # ── Voice Match / Speaker Verification gate ─────────────────────
-            # When Voice Match is enabled and calibrated, verify speech over a stable window
-            # without dropping individual micro-frames.
+            # ── Request Origin & Speaker Identity (Microphone Path) ───────────
+            # Assign LOCAL_MICROPHONE origin and LOCAL_OPERATOR (or OWNER if session active)
+            # unconditionally so that microphone requests are never left UNKNOWN or unassigned.
+            try:
+                from core.permissions import (
+                    set_current_speaker,
+                    UserRole,
+                    set_request_origin,
+                    RequestOrigin,
+                    is_local_operator_mode_enabled,
+                )
+                from core.owner_session import get_owner_session
+                set_request_origin(RequestOrigin.LOCAL_MICROPHONE)
+                owner_sess = get_owner_session()
+                if owner_sess and owner_sess.is_owner_session_active():
+                    set_current_speaker(UserRole.OWNER)
+                elif is_local_operator_mode_enabled():
+                    set_current_speaker(UserRole.LOCAL_OPERATOR)
+            except Exception:
+                pass
+
+            # ── Voice Match / Speaker Verification gate (Non-Blocking Worker) ──
+            # When Voice Match is enabled and calibrated, dispatch verification to a background worker
+            # rather than computing heavy diarization and embeddings inside the PortAudio callback.
             if voice_verifier.is_voice_match_enabled():
                 try:
                     lvl = _pcm_level(indata)
                     if lvl > 0.05:
                         self._voice_match_buf.append(indata.copy())
-                        if len(self._voice_match_buf) >= 8:
+                        if len(self._voice_match_buf) >= 8 and not self._voice_verification_busy:
                             full_speech = np.concatenate(list(self._voice_match_buf))
-                            self._voice_match_buf.popleft()
-                            # H3.1 Multi-Speaker Intelligence, Overlap & Background Voice Isolation
-                            try:
-                                from core.speaker_intelligence import get_speaker_engine
-                                diar_res = get_speaker_engine().process_speech_turn(full_speech, SEND_SAMPLE_RATE)
-                                if not diar_res.actionable_speech:
-                                    if diar_res.is_overlapping and hasattr(self.ui, "write_log"):
-                                        self.ui.write_log("SYS: Multiple speakers detected. Please repeat your command.")
-                                    return
-                            except Exception:
-                                pass
-                            match, score, _ = voice_verifier.verify_speaker(full_speech, SEND_SAMPLE_RATE)
-                            try:
-                                from core.permissions import (
-                                    set_current_speaker,
-                                    UserRole,
-                                    set_request_origin,
-                                    RequestOrigin,
-                                    is_local_operator_mode_enabled,
-                                )
-                                from core.owner_session import get_owner_session
-                                set_request_origin(RequestOrigin.LOCAL_MICROPHONE)
-                                owner_sess = get_owner_session()
-                                if match and score >= 0.78:
-                                    owner_sess.authenticate_owner("dual_biometric", confidence=score)
-                                    set_current_speaker(UserRole.OWNER)
-                                elif owner_sess and owner_sess.is_owner_session_active():
-                                    owner_sess.touch()
-                                    set_current_speaker(UserRole.OWNER)
-                                elif is_local_operator_mode_enabled():
-                                    set_current_speaker(UserRole.LOCAL_OPERATOR)
-                                elif voice_verifier.is_voice_match_enabled():
-                                    set_current_speaker(UserRole.TEMPORARY_GUEST)
-                                else:
-                                    set_current_speaker(UserRole.TEMPORARY_GUEST)
-                            except Exception:
-                                pass
-                            if not match and score < 0.35 and not (owner_sess and owner_sess.is_owner_session_active()) and not is_local_operator_mode_enabled():
-                                return
+                            self._voice_match_buf.clear()
+                            self._voice_verification_busy = True
+                            threading.Thread(
+                                target=self._async_verify_voice,
+                                args=(full_speech,),
+                                daemon=True,
+                                name="voice-verify-worker"
+                            ).start()
                 except Exception:
                     pass
 
             if not self.ui.muted and not self._phone_active:
                 data = indata.tobytes()
                 def _safe_put_audio(d):
-                    if self.out_queue.full():
+                    # Keep queue shallow to guarantee low latency (<300ms)
+                    while self.out_queue.qsize() >= 25:
                         try:
                             self.out_queue.get_nowait()
                         except Exception:
-                            pass
+                            break
                     try:
                         self.out_queue.put_nowait({"data": d, "mime_type": "audio/pcm"})
                     except Exception:
@@ -3321,7 +3354,7 @@ class JarvisLive:
 
                     self.session          = session
                     self.audio_in_queue   = asyncio.Queue()
-                    self.out_queue        = asyncio.Queue(maxsize=200)
+                    self.out_queue        = asyncio.Queue(maxsize=30)
                     self._turn_done_event = asyncio.Event()
                     self._rx_deadline     = None
 

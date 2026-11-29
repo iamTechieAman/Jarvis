@@ -99,9 +99,10 @@ class TestLocalOperatorModeSecurity(unittest.TestCase):
         ok_param, msg_param = check_permission(SecurityTier.AUTHORIZED, "file_controller", parameters={"action": "delete", "file": "secret.txt"})
         self.assertFalse(ok_param)
 
-        # With explicit confirmation flag -> allowed
+        # Model parameter spoofing (confirmed=True or __operator_confirmed__=True) must NOT bypass destructive gate
         ok_conf, msg_conf = check_permission(SecurityTier.OWNER_ONLY, "delete_file", parameters={"__operator_confirmed__": True})
-        self.assertTrue(ok_conf)
+        self.assertFalse(ok_conf)
+        self.assertIn("confirmation via the on-screen ui banner is required", msg_conf.lower())
 
     def test_04_missing_authentication_modules_do_not_grant_owner_permissions(self):
         """4. Missing or crashed auth modules fail closed; never grant owner permissions."""

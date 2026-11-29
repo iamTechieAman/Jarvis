@@ -257,6 +257,16 @@ def speaker_scope(role: UserRole | str):
     finally:
         _speaker_context.reset(token)
 
+# Actions strictly restricted to verified Owner even in Local Operator Mode
+# (Biometric tampering, identity baseline changes, root system overrides)
+SENSITIVE_OWNER_ONLY_ACTIONS: set[str] = {
+    "voice_biometrics",
+    "adaptive_identity",
+    "cyber_security",
+    "godmode_assistant",
+    "omninet_supertool",
+}
+
 # Tool Classification Catalog
 ACTION_SECURITY_LEVELS: Dict[str, str] = {
     # Public (Anyone including guest can ask)
@@ -267,6 +277,7 @@ ACTION_SECURITY_LEVELS: Dict[str, str] = {
     "video_player": SECURITY_PUBLIC,
     "reminder": SECURITY_PUBLIC,
     "anime_control": SECURITY_PUBLIC,
+    "movie_control": SECURITY_PUBLIC,
     "google_maps": SECURITY_PUBLIC,
     "creator_info": SECURITY_PUBLIC,
     "mac_deep_scan": SECURITY_PUBLIC,
@@ -539,10 +550,12 @@ def check_permission(
         elif norm_auth in ("LOCAL_OPERATOR", "OPERATOR"):
             speaker_auth_state = "LOCAL_OPERATOR"
 
-    # Remote clients are strictly forbidden from inheriting or claiming LOCAL_OPERATOR
-    if (active_role == UserRole.LOCAL_OPERATOR or speaker_auth_state == "LOCAL_OPERATOR") and is_remote_origin:
-        _log_audit("CHECK_PERM", speaker_name, action_name, False, "Remote client denied Local Operator privileges")
-        return False, "Remote requests are not authorized for Local Operator mode."
+    # Local Operator privileges are strictly restricted to local origins (Desktop GUI and Microphone).
+    # UNKNOWN origins and any remote clients are strictly denied.
+    if (active_role == UserRole.LOCAL_OPERATOR or speaker_auth_state == "LOCAL_OPERATOR") and not is_local_origin:
+        origin_val = active_origin.value if hasattr(active_origin, 'value') else str(active_origin)
+        _log_audit("CHECK_PERM", speaker_name, action_name, False, f"Origin '{origin_val}' denied Local Operator privileges")
+        return False, f"Remote requests / origin '{origin_val}' are not authorized for Local Operator mode. Only local desktop GUI and microphone are permitted."
 
     if speaker_auth_state is None:
         try:
@@ -563,7 +576,7 @@ def check_permission(
                     speaker_auth_state = "UNKNOWN"
             except Exception:
                 speaker_auth_state = "UNKNOWN"
-        elif active_role == UserRole.LOCAL_OPERATOR:
+        elif active_role == UserRole.LOCAL_OPERATOR and is_local_origin:
             speaker_auth_state = "LOCAL_OPERATOR"
         elif active_role == UserRole.AUTHORIZED_PERSON:
             speaker_auth_state = "TRUSTED_PERSON"
@@ -572,11 +585,11 @@ def check_permission(
         else:
             speaker_auth_state = "UNKNOWN"
 
-    # In Local Operator Mode: only explicit LOCAL_OPERATOR role or unauthenticated local origin gets LOCAL_OPERATOR
+    # In Local Operator Mode: only explicit LOCAL_OPERATOR role with local origin gets LOCAL_OPERATOR
     if (speaker_auth_state != "OWNER_AUTHENTICATED"
             and active_role == UserRole.LOCAL_OPERATOR
             and is_local_operator_mode_enabled()
-            and not is_remote_origin):
+            and is_local_origin):
         speaker_auth_state = "LOCAL_OPERATOR"
 
     # 1. OWNER has full access to PUBLIC, AUTHORIZED, and OWNER_ONLY
@@ -599,19 +612,21 @@ def check_permission(
         _log_audit("CHECK_PERM", speaker_name, action_name, True, "Public tool granted")
         return True, "Public capability."
 
-    # 3. Temporary Local Operator Mode (Bypasses biometrics for standard local desktop actions, guards high risk)
+    # 3. Temporary Local Operator Mode (Bypasses biometrics for standard local desktop actions, guards high risk & sensitive owner roots)
     if speaker_auth_state == "LOCAL_OPERATOR":
-        if is_remote_origin:
-            _log_audit("CHECK_PERM", speaker_name, action_name, False, "Remote client denied Local Operator privileges")
-            return False, "Remote requests are not authorized for Local Operator mode."
+        if not is_local_origin:
+            _log_audit("CHECK_PERM", speaker_name, action_name, False, "Non-local origin denied Local Operator privileges")
+            return False, "Local Operator privileges are strictly restricted to local desktop GUI and microphone."
 
+        # Sensitive biometric, identity-reset, and root-override actions strictly require verified Owner
+        if action_name in SENSITIVE_OWNER_ONLY_ACTIONS:
+            _log_audit("CHECK_PERM", speaker_name, action_name, False, f"Sensitive action '{action_name}' strictly requires verified Owner")
+            return False, f"Operation '{action_name}' modifies biometric/security baselines and strictly requires Owner verification."
+
+        # High-risk / destructive actions cannot be bypassed by model parameters
         if _is_destructive_request(action_name, parameters):
-            if parameters and (parameters.get("__operator_confirmed__") is True or
-                               parameters.get("confirmed") in (True, "yes", "true", "CONFIRMED", "confirm")):
-                _log_audit("CHECK_PERM", speaker_name, action_name, True, "Local Operator confirmed high-risk action")
-                return True, "Local Operator confirmed high-risk action."
-            _log_audit("CHECK_PERM", speaker_name, action_name, False, "High-risk action blocked in Local Operator mode without explicit confirmation")
-            return False, f"Operation '{action_name}' is high-risk. In Local Operator Mode, explicit per-action confirmation is required."
+            _log_audit("CHECK_PERM", speaker_name, action_name, False, "Destructive action blocked in Local Operator mode without human UI confirmation")
+            return False, f"Operation '{action_name}' is high-risk / destructive. In Local Operator Mode, human confirmation via the on-screen UI banner is required."
 
         _log_audit("CHECK_PERM", speaker_name, action_name, True, "Local Operator granted standard desktop action")
         return True, "Local Operator authorized."

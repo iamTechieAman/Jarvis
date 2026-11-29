@@ -136,7 +136,8 @@ class PluginRegistry:
                 self._logger(f"[SECURITY] Plugin '{name}' blocked: {reason}")
                 return f"Sorry, this plugin requires authorization: {reason}"
         except Exception as perm_err:
-            self._logger(f"Permission verification error for plugin '{name}': {perm_err}")
+            self._logger(f"[SECURITY] Permission verification error for plugin '{name}': {perm_err}")
+            return f"Security check failed for plugin '{name}': permission verification error. Access denied."
 
         try:
             return _call_run(rec.run, parameters, player, session_memory) or "Done."
