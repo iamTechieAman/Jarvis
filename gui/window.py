@@ -2931,18 +2931,28 @@ class MainWindow(QMainWindow):
         _on, _off = btn_css("on"), btn_css("off")
         self._wake_btn.setEnabled(True)
         if not st["ready"]:
-            self._wake_btn.setText("⬇  WAKE WORD: DOWNLOAD")
+            self._wake_btn.setText("WAKE WORD: INSTALL MODEL")
             self._wake_btn.setStyleSheet(_off)
+            self._wake_btn.setToolTip("The wake-word model is not installed on this system.")
             self._wake_sleep_btn.hide()
-        elif st["enabled"]:
-            self._wake_btn.setText("🎙  WAKE WORD: ON")
-            self._wake_btn.setStyleSheet(_on)
+        elif st["enabled"] and not st.get("detector_running", False):
+            self._wake_btn.setText("WAKE WORD: DETECTOR OFFLINE")
+            self._wake_btn.setStyleSheet(_off)
+            self._wake_btn.setToolTip("The model is installed and wake mode is enabled, but the inference worker is not running. Toggle wake mode off and on to retry.")
             self._wake_sleep_btn.show()
-            self._wake_sleep_btn.setText("😴  SLEEP NOW" if st["awake"] else "👂  WAKE NOW")
+            self._wake_sleep_btn.setText("SLEEP NOW" if st["awake"] else "WAKE NOW · MANUAL")
+            self._wake_sleep_btn.setStyleSheet(_off)
+        elif st["enabled"]:
+            self._wake_btn.setText("WAKE WORD: ON")
+            self._wake_btn.setStyleSheet(_on)
+            self._wake_btn.setToolTip("The wake detector inference worker is running.")
+            self._wake_sleep_btn.show()
+            self._wake_sleep_btn.setText("SLEEP NOW" if st["awake"] else "WAKE NOW")
             self._wake_sleep_btn.setStyleSheet(_off)
         else:
-            self._wake_btn.setText("🎙  WAKE WORD: OFF")
+            self._wake_btn.setText("WAKE WORD: OFF")
             self._wake_btn.setStyleSheet(_off)
+            self._wake_btn.setToolTip("The model is installed. Wake-word detection is disabled.")
             self._wake_sleep_btn.hide()
 
     def _refresh_talk_btns(self):
