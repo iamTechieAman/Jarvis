@@ -2142,46 +2142,19 @@ class JarvisLive:
         )
 
     async def _send_realtime(self):
-        try:
-            while True:
-                msg = await self.out_queue.get()
-                if not self.session:
-                    reconnected = False
-                    for _ in range(50):
-                        await asyncio.sleep(0.1)
-                        if self.session:
-                            reconnected = True
-                            break
-                    if not reconnected:
-                        break
-                try:
-                    await self.session.send_realtime_input(
-                        audio=types.Blob(
-                            data=msg["data"],
-                            mime_type=msg.get("mime_type", "audio/pcm"),
-                        )
-                    )
-                except Exception as send_err:
-                    err_s = str(send_err).lower()
-                    if "closed" in err_s or "broken pipe" in err_s or "connection" in err_s or "1008" in err_s:
-                        print(f"[JARVIS] 🔌 Send socket dropped: {send_err} — requesting reconnect")
-                        self.request_reconnect(keep_context=True, reason="send socket closed")
-                        raise _ReconnectSignal(keep_context=True)
-                    raise
-        except (websockets.exceptions.ConnectionClosed, asyncio.CancelledError) as e:
-            print(f"[JARVIS] 🔌 send_realtime closed: {e}")
-            self.request_reconnect(keep_context=True, reason="send connection closed")
-            raise _ReconnectSignal(keep_context=True)
-        except _ReconnectSignal:
-            raise
-        except Exception as e:
-            err_m = str(e).lower()
-            if "closed" in err_m or "goaway" in err_m or "1008" in err_m or "broken pipe" in err_m:
-                self.request_reconnect(keep_context=True, reason="send socket error")
-                raise _ReconnectSignal(keep_context=True)
-            print(f"[JARVIS] ⚠️ send_realtime error: {e}")
-            self.request_reconnect(keep_context=True, reason="send_realtime exception")
-            raise _ReconnectSignal(keep_context=True)
+        while True:
+            msg = await self.out_queue.get()
+            # Gemini 3.x Live rejects the old realtime_input.media_chunks field
+            # (what `media=...` maps to) and closes the socket with a 1007. Send
+            # mic / phone PCM through the new `audio` field instead. Queue items
+            # are {"data": <bytes>, "mime_type": <str>} from _listen_audio and
+            # the phone relay.
+            await self.session.send_realtime_input(
+                audio=types.Blob(
+                    data=msg["data"],
+                    mime_type=msg.get("mime_type", "audio/pcm"),
+                )
+            )
 
     async def _listen_audio(self):
         print("[JARVIS] 🎤 Mic started")
@@ -2200,48 +2173,15 @@ class JarvisLive:
                 if det is not None:
                     det.feed(indata)
                 return
-
-            # Suppression check: Do not stream mic while internal alerts/timers/say sound
-            if is_mic_suppressed():
-                return
-
             with self._speaking_lock:
                 jarvis_speaking = self._is_speaking
 
             # ── Barge-in ─────────────────────────────────────────────────────
-            # While JARVIS talks the mic is not streamed, but it is still worth
-            # listening to locally: if the user starts speaking, cut the answer
-            # short the way a person would stop when interrupted.
-            #
-            # The whole difficulty is echo — on speakers the mic hears JARVIS.
-            # So the test is not "is the mic loud" but "is the mic louder than
-            # the echo of what we are playing right now", sustained long enough
-            # that a cough or a keystroke cannot trigger it.
             if jarvis_speaking:
-                # Real-Time Barge-In: evaluate incoming audio for user voice vs echo
-                interrupted, _ = self._barge_in.process_mic_frame(
-                    indata, SEND_SAMPLE_RATE, jarvis_speaking, self._out_level
-                )
-                if interrupted:
-                    loop.call_soon_threadsafe(self.interrupt)
-                    preroll = self._barge_in.get_preroll_audio()
-                    for blk in preroll:
-                        loop.call_soon_threadsafe(
-                            self.out_queue.put_nowait,
-                            {"data": blk.tobytes(), "mime_type": "audio/pcm"}
-                        )
-                    loop.call_soon_threadsafe(
-                        self.out_queue.put_nowait,
-                        {"data": indata.tobytes(), "mime_type": "audio/pcm"}
-                    )
                 return
 
             # ── Echo tail ────────────────────────────────────────────────────
             # The speaking flag has dropped but the speakers have not finished.
-            # Sending this to the model is how an assistant hears itself, decides
-            # it was addressed, and answers its own last sentence. The microphone
-            # stays OPEN — the guard only drops blocks that are our own voice, so
-            # replying the instant it stops still works.
             if self._tail_active():
                 try:
                     if not self._echo.is_user_speech(
@@ -2254,58 +2194,19 @@ class JarvisLive:
                 self._echo.reset()
 
             # ── Push-to-talk ─────────────────────────────────────────────────
-            # When it is on the microphone is closed by default and the chord
-            # opens it, which is the whole point: nothing leaves the machine
-            # unless you are holding the key.
             if self._ptt_enabled and not self._ptt_held:
                 return
 
-            # ── Request Origin & Speaker Identity (Microphone Path) ───────────
-            # Assign LOCAL_MICROPHONE origin and OWNER with unrestricted access
-            active_role = UserRole.OWNER
-            self._owner_session_active_cached = True
+            # Keep owner context active for local mic
             set_request_origin(RequestOrigin.LOCAL_MICROPHONE)
             set_current_speaker(UserRole.OWNER)
-            self._active_request_context = make_request_context(
-                origin=RequestOrigin.LOCAL_MICROPHONE,
-                role=UserRole.OWNER,
-                source="microphone"
-            )
-
-            # ── Voice Match / Speaker Verification (Non-Blocking Worker) ────────
-            if voice_verifier.is_voice_match_enabled():
-                try:
-                    lvl = _pcm_level(indata)
-                    if lvl > 0.05:
-                        self._voice_match_buf.append(indata.copy())
-                        if len(self._voice_match_buf) >= 8 and not self._voice_verification_busy:
-                            full_speech = np.concatenate(list(self._voice_match_buf))
-                            self._voice_match_buf.clear()
-                            self._voice_verification_busy = True
-                            threading.Thread(
-                                target=self._async_verify_voice,
-                                args=(full_speech,),
-                                daemon=True,
-                                name="voice-verify-worker"
-                            ).start()
-                except Exception:
-                    pass
 
             if not self.ui.muted and not self._phone_active:
                 data = indata.tobytes()
-                def _safe_put_audio(d):
-                    # Low latency buffer: drop oldest only on network freeze (>= 30 blocks = ~1.9s)
-                    while self.out_queue.qsize() >= 30:
-                        try:
-                            self.out_queue.get_nowait()
-                        except Exception:
-                            break
-                    try:
-                        self.out_queue.put_nowait({"data": d, "mime_type": "audio/pcm"})
-                    except Exception:
-                        pass
-                loop.call_soon_threadsafe(_safe_put_audio, data)
-
+                loop.call_soon_threadsafe(
+                    self.out_queue.put_nowait,
+                    {"data": data, "mime_type": "audio/pcm"}
+                )
                 # Feed the live mic level to the HUD so the waveform reacts to
                 # the user's actual voice while listening. Purely cosmetic — any
                 # failure here must never disturb the mic.
@@ -2313,19 +2214,6 @@ class JarvisLive:
                     self.ui.set_audio_level(_pcm_level(indata))
                 except Exception:
                     pass
-            elif self.ui.muted and not self._phone_active:
-                # Keepalive: send zero-amplitude PCM silence every ~2.0s to keep Gemini Live WebSocket alive
-                _now = time.monotonic()
-                if _now - getattr(self, "_last_mute_keepalive", 0.0) >= 2.0:
-                    self._last_mute_keepalive = _now
-                    silence = np.zeros(int(SEND_SAMPLE_RATE * 0.04), dtype=np.int16).tobytes()
-                    def _safe_put_silence(s):
-                        if not self.out_queue.full():
-                            try:
-                                self.out_queue.put_nowait({"data": s, "mime_type": "audio/pcm"})
-                            except Exception:
-                                pass
-                    loop.call_soon_threadsafe(_safe_put_silence, silence)
 
         _retry_delay = 1.0
         while True:
@@ -2515,25 +2403,12 @@ class JarvisLive:
 
                             full_in = self._user_in_accumulator.strip()
 
-                            # ── Anti-Self-Talk & Acoustic Feedback Echo Filter ──
-                            from core.echo import is_self_talk_echo, record_assistant_utterance
-                            if full_in and is_self_talk_echo(full_in):
-                                print(f"[JARVIS] 🛡️ Filtered self-talk echo: '{full_in}'")
-                                self._user_in_accumulator = ""
-                                in_buf = []
-                                out_buf = []
-                                continue
-
-                            if full_in and len(full_in) > 2 and full_in != self._last_user_logged:
+                            if full_in and len(full_in) > 1 and full_in != self._last_user_logged:
                                 self._last_user_logged = full_in
                                 self._last_out_logged = ""   # new exchange
                                 self._user_in_accumulator = ""
                                 self.ui.write_log(f"You: {full_in}")
                                 self._session_log.append(f"User: {full_in}")
-                                if hasattr(self, "_conv_sm"):
-                                    if not self._conv_sm.on_user_speech_end(full_in):
-                                        if self._wake_enabled:
-                                            self.sleep(reason="user ended conversation")
                                 try:
                                     from core.context_resolver import get_context_resolver
                                     get_context_resolver().record_turn("user", full_in)
@@ -3361,7 +3236,7 @@ class JarvisLive:
 
                     self.session          = session
                     self.audio_in_queue   = asyncio.Queue()
-                    self.out_queue        = asyncio.Queue(maxsize=5)
+                    self.out_queue        = asyncio.Queue(maxsize=200)
                     self._turn_done_event = asyncio.Event()
                     self._rx_deadline     = None
 

@@ -26,8 +26,8 @@ from typing import Callable
 
 # Pretrained openwakeword model that listens for "Hey Jarvis".
 WAKE_MODEL = "hey_jarvis"
-# Score in [0,1]; above this counts as a detection. Calibrated for high-sensitivity hands-free detection.
-DEFAULT_THRESHOLD = 0.20
+# Score in [0,1]; above this counts as a detection. Calibrated for responsive detection.
+DEFAULT_THRESHOLD = 0.35
 # Mic frames arrive at 16 kHz int16; this is just the detector's input rate.
 SAMPLE_RATE = 16000
 
@@ -129,18 +129,6 @@ class WakeWordDetector:
         self._model = None
         self._ready = False
         self._reset_pending = False
-        self._last_detection_time = 0.0
-        self._jarvis_weights = None
-        self._jarvis_bias = 0.0
-        head_path = Path(__file__).resolve().parent / "jarvis_head.npz"
-        if head_path.is_file():
-            try:
-                import numpy as np
-                data = np.load(head_path)
-                self._jarvis_weights = data["weights"].astype(np.float32)
-                self._jarvis_bias = float(data["bias"])
-            except Exception as e:
-                self._logger(f"Wake word: could not load jarvis head — {e}")
 
     def start(self) -> bool:
         """Load the model and spawn the inference thread. Returns True on success.
@@ -176,18 +164,6 @@ class WakeWordDetector:
     def ready(self) -> bool:
         return self._ready
 
-    def is_alive(self) -> bool:
-        """True if the inference thread is running and healthy."""
-        return bool(self._running and self._thread and self._thread.is_alive())
-
-    def restart(self) -> bool:
-        """Restarts the wake word engine if microphone or stream was interrupted."""
-        self._logger("Wake word: restarting detector thread...")
-        self.stop()
-        if self._thread and self._thread.is_alive():
-            self._thread.join(timeout=1.0)
-        return self.start()
-
     def reset(self) -> None:
         """Forget what was heard so far — call it when the assistant goes to sleep.
         Done on the detector's own thread, which is the only one that touches
@@ -220,7 +196,6 @@ class WakeWordDetector:
 
     def _loop(self) -> None:
         import numpy as np
-        import time
         while self._running:
             try:
                 frame = self._queue.get()
@@ -229,17 +204,7 @@ class WakeWordDetector:
                 if self._reset_pending:
                     self._reset_pending = False
                     self._reset_model()
-
-                arr = np.asarray(frame, dtype=np.int16)
-                if arr.size == 0:
-                    continue
-
-                # Debounce: don't double trigger within 1.0s of a wake event
-                now = time.monotonic()
-                if (now - self._last_detection_time) < 1.0:
-                    continue
-
-                scores = self._model.predict(arr)
+                scores = self._model.predict(np.asarray(frame, dtype=np.int16))
                 score = 0.0
                 if isinstance(scores, dict):
                     # match the jarvis model regardless of exact key suffix
@@ -248,17 +213,7 @@ class WakeWordDetector:
                             score = max(score, float(v))
                     if score == 0.0 and scores:
                         score = max(float(v) for v in scores.values())
-
-                if self._jarvis_weights is not None and hasattr(self._model, "preprocessor"):
-                    buf = getattr(self._model.preprocessor, "feature_buffer", None)
-                    if buf is not None and len(buf) >= 16:
-                        feat = buf[-16:].flatten()
-                        z = float(np.dot(feat, self._jarvis_weights) + self._jarvis_bias)
-                        jarvis_score = float(1.0 / (1.0 + np.exp(-np.clip(z, -30.0, 30.0))))
-                        score = max(score, jarvis_score)
-
                 if score >= self._threshold:
-                    self._last_detection_time = time.monotonic()
                     # drain any backlog and clear the model, so one utterance is one wake
                     self._drain()
                     self._reset_model()
