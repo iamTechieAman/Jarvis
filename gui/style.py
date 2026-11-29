@@ -23,9 +23,9 @@ from PyQt6.QtGui import QColor, QFont, QPolygonF
 from gui.theme import C
 
 if sys.platform == "darwin":
-    DISPLAY_FAMILIES = ["Helvetica Neue", "Arial", "Lucida Grande"]
+    DISPLAY_FAMILIES = ["Avenir Next", "Helvetica Neue", "Arial"]
     MONO_FAMILIES    = ["Menlo", "Monaco", "Courier New"]
-    DISPLAY_CSS      = "'Helvetica Neue', 'Arial'"
+    DISPLAY_CSS      = "'Avenir Next', 'Helvetica Neue', 'Arial'"
     MONO_CSS         = "'Menlo', 'Monaco', 'Courier New'"
 elif sys.platform == "win32":
     DISPLAY_FAMILIES = ["Bahnschrift", "Segoe UI", "Arial"]
