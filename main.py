@@ -1417,8 +1417,8 @@ class JarvisLive:
 
     async def _dispatch_text_command(self, text: str) -> None:
         """Run a local typed command in an isolated Local Operator turn."""
-        from core.permissions import LOCAL_OPERATOR_MODE, UserRole
-        role = UserRole.LOCAL_OPERATOR if LOCAL_OPERATOR_MODE else UserRole.UNKNOWN
+        from core.permissions import get_default_local_role
+        role = get_default_local_role()
         await self._run_command_turn(
             str(text or ""), role=role, origin="local", include_specialists=True
         )
@@ -1430,7 +1430,8 @@ class JarvisLive:
             return
 
         async def _run_locked() -> None:
-            from core.permissions import set_current_speaker, UserRole, LOCAL_OPERATOR_MODE
+            nonlocal text
+            from core.permissions import set_current_speaker, UserRole, get_default_local_role
             set_current_speaker(role)
             self._command_context_active.set()
             sent_to_session = False
@@ -1550,9 +1551,7 @@ class JarvisLive:
                 if origin == "remote" and sent_to_session and not completed:
                     set_current_speaker(UserRole.UNKNOWN)
                 else:
-                    set_current_speaker(
-                        UserRole.LOCAL_OPERATOR if LOCAL_OPERATOR_MODE else UserRole.UNKNOWN
-                    )
+                    set_current_speaker(get_default_local_role())
                 self._command_context_active.clear()
 
         lock = self._turn_context_lock
@@ -2548,7 +2547,9 @@ class JarvisLive:
                             txt = _clean_transcript(sc.input_transcription.text)
                             if txt:
                                 from core.permissions import LOCAL_OPERATOR_MODE, set_current_speaker, UserRole
-                                if LOCAL_OPERATOR_MODE and not self._command_context_active.is_set():
+                                if (LOCAL_OPERATOR_MODE
+                                        and not self._command_context_active.is_set()
+                                        and not self._phone_audio_context_active.is_set()):
                                     set_current_speaker(UserRole.LOCAL_OPERATOR)
                                 in_buf.append(txt)
                                 self._last_user_speech = time.monotonic()
@@ -2562,11 +2563,9 @@ class JarvisLive:
                             if self._turn_done_event and not self._response_has_tool_call:
                                 self._turn_done_event.set()
                                 if not self._command_context_active.is_set():
-                                    from core.permissions import LOCAL_OPERATOR_MODE, set_current_speaker, UserRole
-                                    set_current_speaker(
-                                        UserRole.LOCAL_OPERATOR if LOCAL_OPERATOR_MODE else UserRole.UNKNOWN
-                                    )
+                                    from core.permissions import set_current_speaker, get_default_local_role
                                     self._phone_audio_context_active.clear()
+                                    set_current_speaker(get_default_local_role())
 
                             # If this turn_complete ends an interrupted response, clear the
                             # flag and skip all further processing for that turn.
@@ -3315,8 +3314,8 @@ class JarvisLive:
         self._loop = asyncio.get_event_loop()
         self._reconnect_event = asyncio.Event()
         self._turn_context_lock = asyncio.Lock()
-        from core.permissions import LOCAL_OPERATOR_MODE, set_current_speaker, UserRole
-        set_current_speaker(UserRole.LOCAL_OPERATOR if LOCAL_OPERATOR_MODE else UserRole.UNKNOWN)
+        from core.permissions import set_current_speaker, get_default_local_role
+        set_current_speaker(get_default_local_role())
 
         # ── Wire the shared core services to the interface ───────────────────
         # The confirmation gate is useless without a way to ask, and a memory
