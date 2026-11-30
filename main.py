@@ -3170,17 +3170,23 @@ class JarvisLive:
             if self._command_context_active.is_set():
                 continue
 
+            with self._speaking_lock:
+                speaking = self._is_speaking
+            out_queue = self.out_queue
+            if speaking or self.ui.muted or out_queue is None:
+                continue
+            try:
+                out_queue.put_nowait(chunk)
+            except asyncio.QueueFull:
+                continue
+
+            # Establish the guest role only after the audio chunk has actually
+            # entered the Live input queue. Dropped/muted chunks must not strand
+            # the local microphone behind a guest turn that never started.
             self._phone_active = True
             self._phone_audio_context_active.set()
             from core.permissions import set_current_speaker, UserRole
             set_current_speaker(UserRole.TEMPORARY_GUEST)
-            with self._speaking_lock:
-                speaking = self._is_speaking
-            if not speaking and not self.ui.muted:
-                try:
-                    self.out_queue.put_nowait(chunk)
-                except asyncio.QueueFull:
-                    pass
 
     def _on_phone_connected(self) -> None:
         self.ui.write_log("SYS: Phone connected via Remote Dashboard.")
