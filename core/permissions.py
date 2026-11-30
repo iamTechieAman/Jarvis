@@ -376,16 +376,15 @@ def check_permission(
         tier_str = ACTION_SECURITY_LEVELS.get(action_name, SECURITY_OWNER_ONLY)
 
     if speaker_auth_state is None:
-        try:
-            from core.owner_session import get_owner_session
-            if get_owner_session().is_owner_session_active() and _current_speaker != UserRole.TEMPORARY_GUEST:
-                speaker_auth_state = "OWNER_AUTHENTICATED"
-        except Exception:
-            pass
-
-    if speaker_auth_state is None:
         if _current_speaker == UserRole.OWNER:
-            speaker_auth_state = "OWNER_AUTHENTICATED"
+            # A role label alone is not proof. The persisted owner session must
+            # still be valid; expiry or storage errors fail closed.
+            try:
+                from core.owner_session import get_owner_session
+                active = get_owner_session().is_owner_session_active()
+            except Exception:
+                active = False
+            speaker_auth_state = "OWNER_AUTHENTICATED" if active else "UNKNOWN"
         elif _current_speaker == UserRole.LOCAL_OPERATOR:
             speaker_auth_state = "LOCAL_OPERATOR"
         elif _current_speaker == UserRole.AUTHORIZED_PERSON:
