@@ -1,6 +1,6 @@
 # JARVIS Mark LVII — AntiSlopUI Audit & Command-Center Overhaul
 
-**Status:** Partial implementation committed on `feature/antislop-command-center-overhaul`. Static source checks completed; runtime, pytest and Mac M1 validation are still outstanding.
+**Status:** Partial implementation committed on `feature/antislop-command-center-overhaul`. Targeted Linux CI passes for changed-module compilation and 14 focused regression tests; native macOS/M1 validation remains outstanding.
 **Target:** Native PyQt6 desktop app on Apple Silicon MacBook Air M1 (8 GB unified memory / 256 GB SSD), with the remote FastAPI dashboard treated as a separate surface.
 **Design reference:** User-supplied Iron Man transparent-armor engineering schematic + JARVIS screenshots (Voice HUD, AI Search, Assistant, Discover, Library, Tasks, Memory, Identity, Voice Lab, Multi-Speaker, Local AI, Android Gateway, Privacy, Plugins, Remote Control, Settings and Diagnostics).
 **Design method:** AntiSlopUI v3.0.0. Upstream: https://github.com/Vanszs/AntiSlopUI
@@ -211,10 +211,44 @@ Before each surface is marked complete, report PASS / FAIL / N-A / UNVERIFIED wi
 - Reviewed the actual repository entry points and `AGENTS.md`; retained the PyQt6 architecture and main-thread widget constraint.
 
 ### Not yet verified
-- `pytest`, `py_compile`, the full project regression suite and Qt startup were not executed in this environment. A shallow Git clone was attempted but network/DNS access to `github.com` was unavailable.
+- GitHub Actions on commit `ec01df9e17858177f7a71acc87461176c9df613f` successfully ran `py_compile` for all changed Python modules and 14 focused `unittest` cases (4 specialist-routing + 10 permission tests). The full project-wide test suite, `pytest`, and Qt startup were not run.
 - The microphone and wake-word behavior still needs a physical microphone / macOS permission / M1 test. Device switching, stream errors, callback staleness, sleep and wake cycles must be observed on the target machine.
 - Every secondary panel has not yet been individually rebuilt. Some historical dialogs and inner-panel layouts may still need a separate AntiSlopUI pass.
 - The user-requested transparent MacBook Air M1 engineering visualization has not yet been added as an asset or verified against live hardware telemetry.
 - The full AntiSlopUI checklist remains UNVERIFIED for layouts, keyboard-only navigation, reduced motion, widget-level contrast, resize behavior and M1 idle CPU/memory overhead.
 
 **Delivery state:** Partial implementation only. Do not describe this branch as fully fixed or production-ready until the outstanding runtime and target-device checks pass.
+## 14. Security review tranche — implemented and CI-verified
+
+### Identity and permissions
+- Added reversible `LOCAL_OPERATOR_MODE = True` in `core/permissions.py`. In this temporary mode, normal local desktop interaction uses `LOCAL_OPERATOR`, and startup face prompts / live voice-match prompts are skipped. Set the flag to `False` to return to the biometric/speaker-verification flow.
+- `LOCAL_OPERATOR` is not `OWNER`. Local mode can use reviewed `AUTHORIZED` tools and an explicit allowlist for local coding, REA request analysis, screen capture, and bounded system workflows. Owner-only remote messaging, Telegram remote, Godmode, Omninet, shutdown, financial and identity/security operations remain blocked.
+- Owner role is honored only while `OwnerSessionManager.is_owner_session_active()` reports a valid session. A bare `OWNER` role label is not sufficient.
+- Unknown action names default to `OWNER_ONLY`. Action and plugin permission-check exceptions now fail closed instead of silently permitting execution.
+- Plugins now have an explicit security map. Reviewed local plugins (`build_guide`, `excel_writer`, `smart_lights`) are `AUTHORIZED`; `telegram_remote`, `godmode_assistant`, `omninet_supertool`, and unknown plugins require an Owner session.
+
+### Local browser read scope
+- Local Operator can use website navigation, search, page-text extraction, scrolling and page scanning through `browser_control`.
+- Local Operator cannot use page click/type, smart click/type, form filling, key presses, tab-closing or autonomous browser-agent flags. Remote Guest cannot use `browser_control` at all.
+- This is a read-oriented browser workflow, not a general multi-domain web crawler. The existing `rea_tool` analyzes URL/cURL/API request structure and local APK/binary files; it does not itself fetch and crawl arbitrary live websites.
+
+### Local / remote request isolation
+- Local typed commands and dashboard text requests run through one serialized turn runner. Local commands use `LOCAL_OPERATOR` (or a currently valid Owner session when biometric mode is restored); paired dashboard commands use `TEMPORARY_GUEST` and do not invoke local specialist routing.
+- Paired phone audio is assigned `TEMPORARY_GUEST`, prevents local microphone mixing, and does not establish a guest context until its audio is actually queued.
+- Tool-call intermediate turns retain the current request role until the final assistant turn completes.
+- A timed-out remote turn discards session resumption; if the old session does not close, command and microphone input remain quarantined until a fresh session connects.
+
+### Current CI evidence
+- GitHub Actions run `46406735787` completed successfully on the latest checked branch head `ec01df9e17858177f7a71acc87461176c9df613f`.
+- `py_compile`: all changed Python application and test modules passed.
+- Specialist routing: 4/4 tests passed.
+- Local operator / remote guest / plugin / browser-scope permissions: 10/10 tests passed.
+- Total focused regression tests: **14/14 passed**.
+
+### Still outstanding
+- Physical MacBook Air M1 microphone permission, device switching, callback freshness, wake/sleep, phone audio handoff and UI rendering/performance checks.
+- Full test suite and end-to-end Qt app launch on macOS.
+- Panel-by-panel AntiSlopUI completion and the transparent M1 engineering illustration with live, truthful hardware data.
+- A separate bounded multi-page crawler is not implemented yet; do not describe REA request parsing or page scanning as unrestricted crawling.
+
+**Delivery state:** Targeted code checks are green, but this is still a partial implementation. Keep the PR in draft until the Mac M1 checks and remaining UI work are complete.
