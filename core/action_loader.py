@@ -171,12 +171,14 @@ class ActionRegistry:
         try:
             from core.permissions import check_permission, ACTION_SECURITY_TIERS, SecurityTier
             tier = ACTION_SECURITY_TIERS.get(name, SecurityTier.OWNER_ONLY)
-            allowed, reason = check_permission(tier, name)
+            allowed, reason = check_permission(tier, name, parameters=parameters or {})
             if not allowed:
                 self._logger(f"[SECURITY] Action '{name}' blocked: {reason}")
                 return f"Sorry, this operation requires owner authorization: {reason}"
         except Exception as perm_err:
+            # Permission infrastructure failures must fail closed.
             self._logger(f"Permission verification error for '{name}': {perm_err}")
+            return f"Sorry, this action was blocked because permission verification failed: {perm_err}"
 
         try:
             return _call_handler(rec.handler, parameters, ctx_map) or "Done."

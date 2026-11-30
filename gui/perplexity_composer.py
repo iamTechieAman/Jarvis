@@ -82,10 +82,14 @@ class PerplexityComposer(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._current_file: str | None = None
-        self._focus_modes = ["🌐 Web Search", "🤖 Assistant", "⚡ Code", "📚 Academic"]
+        self._focus_modes = ["Web Search", "Assistant", "Code", "Academic"]
         self._mode_idx = 0
         self._is_speaking = False
         self._is_muted = False
+        self._mic_state = "UNINITIALIZED"
+        self._mic_frame_age = None
+        self._mic_error = ""
+        self._mic_device = "System default"
 
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setStyleSheet("background: transparent;")
@@ -172,7 +176,7 @@ class PerplexityComposer(QWidget):
         bar.setSpacing(8)
 
         # Attach file button
-        self._attach_btn = QPushButton("📎 Attach")
+        self._attach_btn = QPushButton("Attach")
         self._attach_btn.setFixedHeight(28)
         self._attach_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._attach_btn.setToolTip("Attach a document, PDF, or code file")
@@ -222,7 +226,7 @@ class PerplexityComposer(QWidget):
         bar.addStretch()
 
         # Voice interrupt button (shown when speaking)
-        self._interrupt_btn = QPushButton("⏹ Stop")
+        self._interrupt_btn = QPushButton("Stop")
         self._interrupt_btn.setFixedHeight(28)
         self._interrupt_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._interrupt_btn.setToolTip("Stop speech  [ESC]")
@@ -246,10 +250,11 @@ class PerplexityComposer(QWidget):
         bar.addWidget(self._interrupt_btn)
 
         # Microphone status button
-        self._mic_btn = QPushButton("🎙 Mic")
+        self._mic_btn = QPushButton("MIC NOT STARTED")
         self._mic_btn.setFixedHeight(28)
         self._mic_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._mic_btn.setToolTip("Toggle microphone  [F4]")
+        self._mic_btn.setToolTip("Toggle microphone mute  [F4]")
+        self._mic_btn.setAccessibleName("Toggle microphone mute")
         self._update_mic_style()
         self._mic_btn.clicked.connect(self.mic_toggled.emit)
         bar.addWidget(self._mic_btn)
@@ -294,7 +299,7 @@ class PerplexityComposer(QWidget):
         p = Path(path)
         sz = p.stat().st_size if p.exists() else 0
         sz_str = f"{sz / 1024:.1f} KB" if sz < 1024 * 1024 else f"{sz / 1024 / 1024:.1f} MB"
-        self._attach_lbl.setText(f"📄 {p.name} ({sz_str})")
+        self._attach_lbl.setText(f"FILE · {p.name} ({sz_str})")
         self._attach_row.show()
         self.file_attached.emit(path)
 
@@ -337,36 +342,54 @@ class PerplexityComposer(QWidget):
         self._update_mic_style()
 
     def _update_mic_style(self):
+        state = self._mic_state
+        age = self._mic_frame_age
         if self._is_muted:
-            self._mic_btn.setText("🔇 Muted")
-            self._mic_btn.setStyleSheet(f"""
-                QPushButton {{
-                    background: #200D0D;
-                    color: {C.RED};
-                    border: 1px solid #7F1D1D;
-                    border-radius: 6px;
-                    padding: 0 10px;
-                    font-size: 11px;
-                }}
-                QPushButton:hover {{
-                    background: #2D1212;
-                }}
-            """)
+            label, color, bg, border = "MIC MUTED", C.RED, C.PANEL2, C.RED
+            status_text = "Input is muted by the user."
+        elif state == "ACTIVE" and isinstance(age, (int, float)) and age <= 1.5:
+            label, color, bg, border = "MIC LIVE", C.GREEN, C.PANEL2, C.GREEN_D
+            status_text = f"Input frames are arriving from {self._mic_device}."
+        elif state == "STARTING":
+            label, color, bg, border = "MIC STARTING", C.ACC, C.PANEL2, C.ACC2
+            status_text = f"Opening input device: {self._mic_device}."
+        elif state == "DEGRADED":
+            label, color, bg, border = "MIC ISSUE", C.ACC, C.PANEL2, C.ACC2
+            status_text = self._mic_error or "The stream is open but fresh audio frames are not arriving."
+        elif state in ("ERROR", "DISCONNECTED"):
+            label, color, bg, border = "MIC OFFLINE", C.RED, C.PANEL2, C.RED
+            status_text = self._mic_error or "Microphone input is unavailable."
         else:
-            self._mic_btn.setText("🎙 Mic Active")
-            self._mic_btn.setStyleSheet(f"""
-                QPushButton {{
-                    background: #0D1E16;
-                    color: {C.GREEN};
-                    border: 1px solid #059669;
-                    border-radius: 6px;
-                    padding: 0 10px;
-                    font-size: 11px;
-                }}
-                QPushButton:hover {{
-                    background: #132A1F;
-                }}
-            """)
+            label, color, bg, border = "MIC NOT STARTED", C.TEXT_DIM, C.PANEL2, C.BORDER
+            status_text = "Microphone stream has not started."
+        self._mic_btn.setText(label)
+        self._mic_btn.setToolTip(status_text + " Toggle mute with F4.")
+        self._mic_btn.setStyleSheet(f"""
+            QPushButton {{
+                background: {bg};
+                color: {color};
+                border: 1px solid {border};
+                border-radius: 5px;
+                padding: 0 10px;
+                font-size: 10px;
+                font-weight: 600;
+                letter-spacing: 0.4px;
+            }}
+            QPushButton:hover {{ border-color: {color}; }}
+            QPushButton:focus {{ border: 1px solid {C.PRI}; }}
+        """)
+
+    def set_mic_telemetry(self, snapshot: dict) -> None:
+        snapshot = snapshot if isinstance(snapshot, dict) else {}
+        self._mic_state = str(snapshot.get("state") or "UNINITIALIZED").upper()
+        self._mic_frame_age = snapshot.get("frame_age_seconds")
+        self._mic_error = str(snapshot.get("error") or "")[:200]
+        self._mic_device = str(snapshot.get("device") or "System default")[:100]
+        self._update_mic_style()
+
+    def set_muted(self, muted: bool):
+        self._is_muted = bool(muted)
+        self._update_mic_style()
 
     def set_text(self, text: str):
         self._edit.setPlainText(text)

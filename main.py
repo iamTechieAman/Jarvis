@@ -624,11 +624,28 @@ class JarvisLive:
         # reconnect: a dropped connection is not news about Wayland.
         self._platform_notes_shown = False
         self.ui             = ui
+        # Microphone telemetry is based on the actual sounddevice stream and
+        # callback freshness, never inferred from the UI mute flag.
+        self._mic_telemetry_lock = threading.Lock()
+        self._mic_telemetry = {
+            "state": "UNINITIALIZED",
+            "stream_open": False,
+            "device": "System default",
+            "last_callback_monotonic": 0.0,
+            "callback_count": 0,
+            "callback_status": "",
+            "error": "",
+        }
         self._asst_name     = "JARVI    S"   # updated each session from config
         self.session              = None
         self.audio_in_queue       = None
         self.out_queue            = None
         self._loop                     = None
+        self._turn_context_lock: asyncio.Lock | None = None
+        self._command_context_active = threading.Event()
+        self._phone_audio_context_active = threading.Event()
+        self._remote_context_quarantined = False
+        self._response_has_tool_call = False
         self._is_speaking         = False
         self._speaking_lock       = threading.Lock()
         self._phone_active        = False   # True while phone mic is streaming; pauses PC mic
@@ -809,11 +826,63 @@ class JarvisLive:
 
     # ── Wake word: state machine ─────────────────────────────────────────────
 
+    def _set_mic_telemetry_state(self, state: str, *, stream_open=None,
+                                 device=None, error=None) -> None:
+        """Update microphone lifecycle state outside the real-time callback."""
+        with self._mic_telemetry_lock:
+            self._mic_telemetry["state"] = str(state or "UNINITIALIZED")
+            if stream_open is not None:
+                self._mic_telemetry["stream_open"] = bool(stream_open)
+            if device is not None:
+                self._mic_telemetry["device"] = str(device or "System default")[:120]
+            if error is not None:
+                self._mic_telemetry["error"] = str(error or "")[:240]
+
+    def _publish_mic_telemetry(self) -> None:
+        """Send a measured snapshot to the Qt thread through JarvisUI."""
+        now = time.monotonic()
+        with self._mic_telemetry_lock:
+            snapshot = dict(self._mic_telemetry)
+        last = float(snapshot.get("last_callback_monotonic") or 0.0)
+        age = (now - last) if last else None
+        snapshot["frame_age_seconds"] = age
+        snapshot["assistant_sleeping"] = bool(
+            getattr(self, "_wake_enabled", False)
+            and not getattr(self, "_awake", True)
+        )
+        detector = getattr(self, "_wake_detector", None)
+        snapshot["wake_detector_ready"] = bool(
+            detector is not None and detector.ready
+        )
+        if not snapshot.get("stream_open"):
+            if snapshot.get("state") not in ("ERROR", "DISCONNECTED"):
+                snapshot["state"] = "UNINITIALIZED"
+        elif age is None:
+            snapshot["state"] = "STARTING"
+        elif age > 1.5:
+            snapshot["state"] = "DEGRADED"
+            snapshot["error"] = "No fresh microphone frames received"
+        elif snapshot.get("callback_status"):
+            snapshot["state"] = "DEGRADED"
+            snapshot["error"] = snapshot["callback_status"]
+        else:
+            snapshot["state"] = "ACTIVE"
+            snapshot["error"] = ""
+        try:
+            self.ui.set_mic_telemetry(snapshot)
+        except Exception:
+            pass
+
     def _wake_state(self) -> dict:
-        # A loaded, running detector is definitively ready; otherwise fall back
-        # to the cheap on-disk model-file check (no Model construction).
-        ready = bool(self._wake_detector and self._wake_detector.ready) or wake_is_ready()
-        return {"enabled": self._wake_enabled, "awake": self._awake, "ready": ready}
+        # Model availability and a live inference worker are different states.
+        detector_running = bool(self._wake_detector and self._wake_detector.ready)
+        model_available = detector_running or wake_is_ready()
+        return {
+            "enabled": self._wake_enabled,
+            "awake": self._awake,
+            "ready": model_available,
+            "detector_running": detector_running,
+        }
 
     def _ensure_wake_detector(self) -> bool:
         """Load the detector once (model loads on first start). Idempotent."""
@@ -1336,71 +1405,188 @@ class JarvisLive:
                 getattr(self._dashboard, "_bind_error", "") or "")
 
     def _on_text_command(self, text: str):
-        if not text:
+        """Queue UI text input onto the asyncio loop without blocking Qt."""
+        if not text or not self._loop:
             return
         try:
-            from core.permissions import set_current_speaker, UserRole
-            set_current_speaker(UserRole.OWNER)
-        except Exception:
-            pass
+            return asyncio.run_coroutine_threadsafe(
+                self._dispatch_text_command(str(text)), self._loop
+            )
+        except Exception as exc:
+            self.ui.write_log(f"SYS: Could not queue text command: {exc}")
+            return None
 
-        # ── H3.5 Smart Context & Short-Hint Resolution ────────────────────
-        try:
-            from core.context_resolver import get_context_resolver
-            resolver = get_context_resolver()
-            resolved = resolver.resolve(text)
-            resolver.record_turn("user", text)
-            if resolved.is_short_hint and resolved.resolved_query != text:
-                print(f"[ContextResolver] Short hint '{text}' → '{resolved.resolved_query}'")
-                text = resolved.resolved_query
-        except Exception:
-            pass
-
-        # ── H3.5 Specialist GPT Routing ───────────────────────────────────
-        try:
-            from core.specialist_orchestrator import get_specialist_orchestrator
-            orchestrator = get_specialist_orchestrator()
-            route_res = orchestrator.route_query(text)
-            if route_res.get("handled") and route_res.get("response"):
-                resp = route_res["response"]
-                src = route_res.get("source", "Specialist Intelligence")
-                self.ui.write_log(f"JARVIS ({src}): Answering inquiry...")
-                if hasattr(self.ui, "show_content"):
-                    self.ui.show_content(f"Specialist — {src}", resp)
-                self.speak(f"Sir, here is the specialized analysis for {text[:45]}.")
-                return
-        except Exception:
-            pass
-
-        if self._wake_enabled and not self._awake:
-            self.wake(reason="typed command")
-        if not self._loop:
-            return
-        if not self.session:
-            print(f"[JARVIS] 💬 Queued command while connecting: {text}")
-            self.ui.write_log(f"SYS: Dispatching '{text}'...")
-            self._conn_backoff = 1
-            self.request_reconnect(keep_context=True, reason="text command")
-            async def _dispatch_when_ready():
-                for _ in range(60):
-                    if self.session:
-                        await self.session.send_client_content(
-                            turns={"role": "user", "parts": [{"text": text}]},
-                            turn_complete=True
-                        )
-                        return
-                    await asyncio.sleep(0.1)
-                print(f"[JARVIS] Dropped text command (session timeout): {text}")
-            asyncio.run_coroutine_threadsafe(_dispatch_when_ready(), self._loop)
-            return
-
-        asyncio.run_coroutine_threadsafe(
-            self.session.send_client_content(
-                turns={"role": "user", "parts": [{"text": text}]},
-                turn_complete=True
-            ),
-            self._loop
+    async def _dispatch_text_command(self, text: str) -> None:
+        """Run a local typed command in an isolated Local Operator turn."""
+        from core.permissions import get_default_local_role
+        role = get_default_local_role()
+        await self._run_command_turn(
+            str(text or ""), role=role, origin="local", include_specialists=True
         )
+
+    async def _run_command_turn(self, text: str, *, role, origin: str,
+                                include_specialists: bool) -> None:
+        """Serialize one typed/remote request and retain its role through tools."""
+        if not text.strip():
+            return
+
+        async def _run_locked() -> None:
+            nonlocal text
+            from core.permissions import set_current_speaker, UserRole, get_default_local_role
+            if self._remote_context_quarantined:
+                self.ui.write_log("SEC: Remote command context is quarantined until a clean session reconnects.")
+                return
+            # A paired phone may be completing an audio turn. Do not let a
+            # text command replace its guest role until the server turn ends.
+            for _ in range(300):
+                if not self._phone_audio_context_active.is_set():
+                    break
+                await asyncio.sleep(0.1)
+            if self._phone_audio_context_active.is_set():
+                self.ui.write_log("SYS: Command queued behind an active phone audio turn; please retry after it finishes.")
+                return
+            set_current_speaker(role)
+            self._command_context_active.set()
+            sent_to_session = False
+            completed = False
+            remote_quarantine = False
+            old_session = None
+            try:
+                if self._wake_enabled and not self._awake:
+                    self.wake(reason=f"{origin} command")
+
+                # Context resolver and specialists are intentionally local to
+                # this request. Remote dashboard requests do not run privileged
+                # specialist code; they are restricted to the public model/tool path.
+                try:
+                    from core.context_resolver import get_context_resolver
+                    resolver = get_context_resolver()
+                    resolved = resolver.resolve(text)
+                    resolver.record_turn("user", text)
+                    if resolved.is_short_hint and resolved.resolved_query != text:
+                        print(f"[ContextResolver] Short hint {text!r} -> {resolved.resolved_query!r}")
+                        text = resolved.resolved_query
+                except Exception as exc:
+                    self.ui.write_log(f"SYS: Context resolution skipped: {str(exc)[:160]}")
+
+                if include_specialists:
+                    try:
+                        from core.specialist_orchestrator import get_specialist_orchestrator
+                        orchestrator = get_specialist_orchestrator()
+                        self.ui.set_state("THINKING")
+                        route_res = await asyncio.wait_for(
+                            asyncio.to_thread(orchestrator.route_query, text), timeout=45.0
+                        )
+                        response = str(route_res.get("response") or "").strip()
+                        if route_res.get("handled") and response:
+                            source = str(route_res.get("source") or "Specialist Intelligence")
+                            domains = route_res.get("handled_domains") or route_res.get("domains") or []
+                            domain_label = ", ".join(str(x) for x in domains[:4])
+                            warnings = route_res.get("warnings") or []
+                            if warnings:
+                                response += (
+                                    "\n\n---\n\n**Partial specialist result:** "
+                                    + ", ".join(str(w) for w in warnings[:4])
+                                    + ". The unavailable specialist result was not fabricated."
+                                )
+                            self.ui.write_log(f"JARVIS ({source}): Specialist result ready.")
+                            self.ui.show_content(
+                                f"Specialist Analysis · {domain_label or source}", response
+                            )
+                            self.speak(
+                                "The specialist analysis is ready in the workspace. "
+                                "I have kept the source visible for you."
+                            )
+                            completed = True
+                            return
+                    except asyncio.TimeoutError:
+                        self.ui.write_log(
+                            "SYS: Specialist analysis timed out; continuing with the main assistant."
+                        )
+                    except Exception as exc:
+                        self.ui.write_log(
+                            f"SYS: Specialist route unavailable; using the main assistant ({str(exc)[:140]})."
+                        )
+
+                if not self.session:
+                    self.ui.write_log(f"SYS: Connecting to dispatch {text[:90]!r}…")
+                    self._conn_backoff = 1
+                    self.request_reconnect(keep_context=True, reason=f"{origin} text command")
+                    for _ in range(100):
+                        if self.session:
+                            break
+                        await asyncio.sleep(0.1)
+
+                if not self.session:
+                    self.ui.write_log(
+                        f"SYS: Main model did not reconnect; {origin} command was not sent."
+                    )
+                    self.ui.set_state("DISCONNECTED")
+                    return
+
+                if self._turn_done_event:
+                    self._turn_done_event.clear()
+                self._response_has_tool_call = False
+                self.ui.set_state("THINKING")
+                await self.session.send_client_content(
+                    turns={"role": "user", "parts": [{"text": text}]},
+                    turn_complete=True,
+                )
+                sent_to_session = True
+
+                if self._turn_done_event:
+                    try:
+                        await asyncio.wait_for(self._turn_done_event.wait(), timeout=90.0)
+                        completed = True
+                    except asyncio.TimeoutError:
+                        self.ui.write_log(
+                            f"SYS: {origin.capitalize()} command timed out; reconnecting to discard any late tool context."
+                        )
+                        old_session = self.session
+                        self.request_reconnect(
+                            keep_context=(origin != "remote"),
+                            reason=f"{origin} command timeout"
+                        )
+                        # Remote turn resumption is intentionally discarded. If
+                        # the old session remains alive, keep the microphone and
+                        # all subsequent commands quarantined until a new session.
+                        for _ in range(100):
+                            if self.session is not old_session:
+                                break
+                            await asyncio.sleep(0.1)
+                        if origin == "remote" and self.session is old_session:
+                            remote_quarantine = True
+                            self._remote_context_quarantined = True
+                            self.ui.write_log(
+                                "SEC: Old remote session did not close; commands are paused until reconnect."
+                            )
+                else:
+                    completed = True
+
+                if origin == "remote" and completed:
+                    self.ui.write_log("[Remote]: Command turn completed.")
+            except Exception as exc:
+                self.ui.write_log(f"SYS: {origin.capitalize()} command failed: {str(exc)[:180]}")
+                self.ui.set_state("DISCONNECTED")
+                if sent_to_session:
+                    self.request_reconnect(keep_context=True, reason=f"{origin} dispatch failed")
+            finally:
+                # A remote turn that was sent but never completed must not become
+                # a local operator after timeout: any late tool call stays UNKNOWN.
+                if origin == "remote" and sent_to_session and not completed:
+                    set_current_speaker(UserRole.UNKNOWN)
+                else:
+                    set_current_speaker(get_default_local_role())
+                if not remote_quarantine:
+                    self._command_context_active.clear()
+
+        lock = self._turn_context_lock
+        if lock is None:
+            await _run_locked()
+        else:
+            async with lock:
+                await _run_locked()
+
 
     def _tail_active(self) -> bool:
         """True while the speakers may still be finishing our last sentence."""
@@ -1775,6 +1961,20 @@ class JarvisLive:
         _t_tool = time.monotonic()
         self.ui.set_state("THINKING")
 
+        # Inline built-ins do not pass through ActionRegistry/PluginRegistry,
+        # so enforce the same fail-closed role gate here.
+        if not self._action_registry.has(name) and not self._plugin_registry.has(name):
+            try:
+                from core.permissions import check_permission
+                allowed, reason = check_permission(name, parameters=args)
+            except Exception as perm_err:
+                allowed, reason = False, f"Permission check failed: {perm_err}"
+            if not allowed:
+                message = f"Permission denied for {name}: {reason}"
+                self.ui.write_log(f"SEC: {message}")
+                return types.FunctionResponse(
+                    id=fc.id, name=name, response={"result": message, "denied": True}
+                )
 
         if name == "save_memory":
             category = args.get("category", "notes")
@@ -2021,6 +2221,18 @@ class JarvisLive:
         loop = asyncio.get_event_loop()
 
         def callback(indata, frames, time_info, status):
+            # Real-time callback telemetry: bounded primitive updates only.
+            # Never emit Qt signals, perform I/O, or run inference here.
+            try:
+                with self._mic_telemetry_lock:
+                    self._mic_telemetry["last_callback_monotonic"] = time.monotonic()
+                    self._mic_telemetry["callback_count"] += 1
+                    self._mic_telemetry["callback_status"] = (
+                        str(status)[:160] if status else ""
+                    )
+            except Exception:
+                pass
+
             # ── Wake-word gate ───────────────────────────────────────────────
             # While asleep, the mic audio NEVER goes to Gemini (nothing is
             # streamed, so JARVIS can't respond to speech not addressed to it and
@@ -2094,10 +2306,16 @@ class JarvisLive:
             if self._ptt_enabled and not self._ptt_held:
                 return
 
+            # Do not mix live microphone audio into a typed/remote request turn.
+            # The request context remains isolated until its assistant turn completes.
+            if (self._command_context_active.is_set()
+                    or self._phone_audio_context_active.is_set()):
+                return
+
             # ── Voice Match / Speaker Verification gate ─────────────────────
-            # When Voice Match is enabled and calibrated, verify speech over a stable window
-            # without dropping individual micro-frames.
-            if voice_verifier.is_voice_match_enabled():
+            # Local Operator Mode is the explicit temporary no-biometric mode.
+            from core.permissions import LOCAL_OPERATOR_MODE
+            if not LOCAL_OPERATOR_MODE and voice_verifier.is_voice_match_enabled():
                 try:
                     lvl = _pcm_level(indata)
                     if lvl > 0.05:
@@ -2170,6 +2388,12 @@ class JarvisLive:
                                 pass
                     loop.call_soon_threadsafe(_safe_put_silence, silence)
 
+        self._set_mic_telemetry_state(
+            "STARTING", stream_open=False,
+            device=get_input_device() or "System default", error=""
+        )
+        self._publish_mic_telemetry()
+
         try:
             def _open_mic(dev):
                 return sd.InputStream(
@@ -2206,11 +2430,31 @@ class JarvisLive:
 
             with _mic_stream:
                 print("[JARVIS] 🎤 Mic stream open")
+                self._set_mic_telemetry_state(
+                    "STARTING", stream_open=True,
+                    device=_mic_name or "System default", error=""
+                )
+                self._publish_mic_telemetry()
+                _last_mic_publish = time.monotonic()
                 while True:
                     await asyncio.sleep(0.1)
+                    _now_mic = time.monotonic()
+                    if _now_mic - _last_mic_publish >= 0.5:
+                        self._publish_mic_telemetry()
+                        _last_mic_publish = _now_mic
         except Exception as e:
+            self._set_mic_telemetry_state(
+                "ERROR", stream_open=False, error=str(e)
+            )
+            self._publish_mic_telemetry()
             print(f"[JARVIS] ❌ Mic: {e}")
             raise
+        finally:
+            with self._mic_telemetry_lock:
+                self._mic_telemetry["stream_open"] = False
+                if self._mic_telemetry.get("state") != "ERROR":
+                    self._mic_telemetry["state"] = "DISCONNECTED"
+            self._publish_mic_telemetry()
 
     async def _flush_pending_vision(self) -> bool:
         """Send a captured frame immediately after its tool response.
@@ -2267,6 +2511,11 @@ class JarvisLive:
                     # the branches below — a tool call, a transcript or a bare
                     # keepalive all count.
                     self._clear_stall()
+                    _tool_call = getattr(response, "tool_call", None)
+                    self._response_has_tool_call = bool(
+                        _tool_call is not None
+                        and getattr(_tool_call, "function_calls", None)
+                    )
 
                     _goaway = getattr(response, "go_away", None)
                     if _goaway is not None:
@@ -2323,14 +2572,26 @@ class JarvisLive:
                         if sc.input_transcription and sc.input_transcription.text:
                             txt = _clean_transcript(sc.input_transcription.text)
                             if txt:
+                                from core.permissions import LOCAL_OPERATOR_MODE, set_current_speaker, UserRole
+                                if (LOCAL_OPERATOR_MODE
+                                        and not self._command_context_active.is_set()
+                                        and not self._phone_audio_context_active.is_set()):
+                                    set_current_speaker(UserRole.LOCAL_OPERATOR)
                                 in_buf.append(txt)
                                 self._last_user_speech = time.monotonic()
                                 self.ui.set_state("THINKING")
                                 self._arm_stall()
 
                         if sc.turn_complete:
-                            if self._turn_done_event:
+                            # A tool-call turn is only an intermediate assistant turn.
+                            # Keep the caller permission context until tool results and
+                            # the final assistant response have completed.
+                            if self._turn_done_event and not self._response_has_tool_call:
                                 self._turn_done_event.set()
+                                if not self._command_context_active.is_set():
+                                    from core.permissions import set_current_speaker, get_default_local_role
+                                    self._phone_audio_context_active.clear()
+                                    set_current_speaker(get_default_local_role())
 
                             # If this turn_complete ends an interrupted response, clear the
                             # flag and skip all further processing for that turn.
@@ -2894,23 +3155,38 @@ class JarvisLive:
     # ── Phone audio relay ────────────────────────────────────────────────────────
 
     async def _relay_phone_audio(self) -> None:
-        """Forward phone mic PCM chunks from dashboard queue into the Gemini Live session."""
+        """Forward paired-phone audio as a temporary guest turn."""
         q = self._dashboard._phone_audio_queue
         while True:
             try:
                 chunk = await asyncio.wait_for(q.get(), timeout=1.0)
             except asyncio.TimeoutError:
-                # No audio for 1 s → phone mic inactive, give PC mic back
+                # The user stopped speaking; keep the guest role until the
+                # server confirms the current turn has completed.
                 self._phone_active = False
                 continue
-            self._phone_active = True   # phone is streaming — silence PC mic
+
+            # Never interleave phone audio with a local or remote text turn.
+            if self._command_context_active.is_set():
+                continue
+
             with self._speaking_lock:
                 speaking = self._is_speaking
-            if not speaking and not self.ui.muted:
-                try:
-                    self.out_queue.put_nowait(chunk)
-                except asyncio.QueueFull:
-                    pass
+            out_queue = self.out_queue
+            if speaking or self.ui.muted or out_queue is None:
+                continue
+            try:
+                out_queue.put_nowait(chunk)
+            except asyncio.QueueFull:
+                continue
+
+            # Establish the guest role only after the audio chunk has actually
+            # entered the Live input queue. Dropped/muted chunks must not strand
+            # the local microphone behind a guest turn that never started.
+            self._phone_active = True
+            self._phone_audio_context_active.set()
+            from core.permissions import set_current_speaker, UserRole
+            set_current_speaker(UserRole.TEMPORARY_GUEST)
 
     def _on_phone_connected(self) -> None:
         self.ui.write_log("SYS: Phone connected via Remote Dashboard.")
@@ -2919,6 +3195,7 @@ class JarvisLive:
     # ── dashboard command relay ─────────────────────────────────────────────
 
     async def _process_dashboard_commands(self) -> None:
+        """Run paired-dashboard text with guest permissions and serialized turns."""
         while True:
             try:
                 text = await asyncio.wait_for(
@@ -2926,28 +3203,15 @@ class JarvisLive:
                 )
                 if not text:
                     continue
-                if self._wake_enabled and not self._awake:
-                    self.wake(reason="remote command")
-                # Wait up to 10s for session to become ready after a wake/command
-                if not self.session:
-                    self._conn_backoff = 1
-                    self.request_reconnect(keep_context=True, reason="remote command")
-                for _ in range(100):
-                    if self.session:
-                        break
-                    await asyncio.sleep(0.1)
-                if self.session:
-                    await self.session.send_client_content(
-                        turns={"role": "user", "parts": [{"text": text}]},
-                        turn_complete=True,
-                    )
-                    self.ui.write_log(f"[Remote]: {text}")
-                else:
-                    print(f"[Dashboard] Retrying/Dropped command (no session): {text}")
+                from core.permissions import UserRole
+                await self._run_command_turn(
+                    str(text), role=UserRole.TEMPORARY_GUEST,
+                    origin="remote", include_specialists=False
+                )
             except asyncio.TimeoutError:
                 pass
-            except Exception as e:
-                print(f"[Dashboard] Command error: {e}")
+            except Exception as exc:
+                print(f"[Dashboard] Command error: {exc}")
                 await asyncio.sleep(0.3)
 
     # ── main loop ───────────────────────────────────────────────────────────
@@ -3078,6 +3342,9 @@ class JarvisLive:
     async def run(self):
         self._loop = asyncio.get_event_loop()
         self._reconnect_event = asyncio.Event()
+        self._turn_context_lock = asyncio.Lock()
+        from core.permissions import set_current_speaker, get_default_local_role
+        set_current_speaker(get_default_local_role())
 
         # ── Wire the shared core services to the interface ───────────────────
         # The confirmation gate is useless without a way to ask, and a memory
@@ -3111,22 +3378,29 @@ class JarvisLive:
             print(f"[Dashboard] Disabled: {e}")
             self._dashboard = None
 
-        # ── H3.5 Startup Owner Face Recognition & Authentication ───────────
-        try:
-            from core.face_intelligence import get_face_intelligence_engine
-            face_engine = get_face_intelligence_engine()
-            face_res = face_engine.analyze_startup_owner_presence()
-            if face_res.face_detected and face_res.is_owner_match:
-                greeting = face_engine.generate_startup_greeting(face_res)
-                self.ui.write_log(f"SYS: Face Biometrics Verified — {face_res.matched_owner_name} authenticated.")
-                self.ui.write_log(f"JARVIS: \"{greeting}\"")
-                self._startup_greeting = greeting
-            elif face_res.face_detected and not face_res.is_owner_match:
-                self.ui.write_log("SYS: Face detected but does not match enrolled owner profile.")
-            elif face_res.error:
-                print(f"[FaceIntelligence] Startup check: {face_res.error}")
-        except Exception as e:
-            print(f"[FaceIntelligence] Startup face recognition bypassed: {e}")
+        # ── Optional biometric startup check ────────────────────────────────
+        # Local Operator Mode is a temporary no-prompt mode requested by the
+        # desktop owner. It must not create an Owner session or elevate remote
+        # dashboard requests.
+        from core.permissions import LOCAL_OPERATOR_MODE
+        if not LOCAL_OPERATOR_MODE:
+            try:
+                from core.face_intelligence import get_face_intelligence_engine
+                face_engine = get_face_intelligence_engine()
+                face_res = face_engine.analyze_startup_owner_presence()
+                if face_res.face_detected and face_res.is_owner_match:
+                    greeting = face_engine.generate_startup_greeting(face_res)
+                    self.ui.write_log(f"SYS: Face Biometrics Verified — {face_res.matched_owner_name} authenticated.")
+                    self.ui.write_log(f"JARVIS: {greeting}")
+                    self._startup_greeting = greeting
+                elif face_res.face_detected and not face_res.is_owner_match:
+                    self.ui.write_log("SYS: Face detected but does not match enrolled owner profile.")
+                elif face_res.error:
+                    print(f"[FaceIntelligence] Startup check: {face_res.error}")
+            except Exception as e:
+                print(f"[FaceIntelligence] Startup face recognition bypassed: {e}")
+        else:
+            self.ui.write_log("SYS: Local Operator Mode active — face/voice verification prompts are temporarily disabled.")
 
         while True:
             try:
@@ -3188,6 +3462,12 @@ class JarvisLive:
                     self.out_queue        = asyncio.Queue(maxsize=200)
                     self._turn_done_event = asyncio.Event()
                     self._rx_deadline     = None
+                    if self._remote_context_quarantined:
+                        self._remote_context_quarantined = False
+                        self._command_context_active.clear()
+                        from core.permissions import get_default_local_role, set_current_speaker
+                        set_current_speaker(get_default_local_role())
+                        self.ui.write_log("SYS: Remote command quarantine cleared after a fresh session connected.")
 
                     # Reset transient state that must not carry over from a previous session
                     self._pending_vision       = None

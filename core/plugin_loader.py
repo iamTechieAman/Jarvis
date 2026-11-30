@@ -129,14 +129,17 @@ class PluginRegistry:
 
         # H3.0 Multi-User Permission & Security Guardrail
         try:
-            from core.permissions import check_permission, SecurityTier
-            # Plugins default to AUTHORIZED tier
-            allowed, reason = check_permission(SecurityTier.AUTHORIZED, f"plugin_{name}")
+            from core.permissions import check_permission, SecurityTier, PLUGIN_SECURITY_LEVELS
+            # Only reviewed plugins inherit AUTHORIZED access; unknown plugins are OWNER_ONLY.
+            tier = PLUGIN_SECURITY_LEVELS.get(name, SecurityTier.OWNER_ONLY)
+            allowed, reason = check_permission(tier, f"plugin_{name}", parameters=parameters or {})
             if not allowed:
                 self._logger(f"[SECURITY] Plugin '{name}' blocked: {reason}")
                 return f"Sorry, this plugin requires authorization: {reason}"
         except Exception as perm_err:
+            # A failed permission check must never silently authorize a plugin.
             self._logger(f"Permission verification error for plugin '{name}': {perm_err}")
+            return f"Sorry, this plugin was blocked because permission verification failed: {perm_err}"
 
         try:
             return _call_run(rec.run, parameters, player, session_memory) or "Done."

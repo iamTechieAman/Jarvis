@@ -107,6 +107,7 @@ from gui.widgets import (ArcLogo, CommandFrame, DataRow, HeaderBar, HoloPanel, I
 class MainWindow(QMainWindow):
     _log_sig        = pyqtSignal(str)
     _state_sig      = pyqtSignal(str)
+    _mic_telemetry_sig = pyqtSignal(object)
     _content_sig    = pyqtSignal(str, str)   # (title, text) — thread-safe content display
     _codejob_sig    = pyqtSignal(object)     # dev_agent job state — live coding panel
     _reconfig_sig   = pyqtSignal()           # trigger setup overlay from any thread
@@ -176,6 +177,11 @@ class MainWindow(QMainWindow):
         self.ptt_hold          = None   # callable: (held: bool) -> None — windowed chord
         self.wake_get_state    = None   # callable: () -> dict {enabled, awake, ready}
         self._muted            = False
+        self._mic_telemetry = {
+            "state": "UNINITIALIZED", "stream_open": False,
+            "device": "System default", "frame_age_seconds": None,
+            "callback_count": 0, "error": "",
+        }
         self._current_file: str | None = None
         self._remote_overlay: RemoteKeyOverlay | None = None
         self._customize_overlay: CustomizeOverlay | None = None
@@ -461,6 +467,7 @@ class MainWindow(QMainWindow):
 
         self._log_sig.connect(self._on_log_received)
         self._state_sig.connect(self._apply_state)
+        self._mic_telemetry_sig.connect(self._apply_mic_telemetry)
         self._content_sig.connect(self._show_content)
         self._codejob_sig.connect(self._show_code_job)
         self._reconfig_sig.connect(self._show_setup)
@@ -1467,7 +1474,7 @@ class MainWindow(QMainWindow):
 
         # ── Unified Mode Switcher Pills (Perplexity & Claude style) ─────────
         self._header_mode_pills = []
-        pills_data = [("🌐 AI Search", 0), ("💬 Assistant", 1), ("⚛ Voice HUD", 2)]
+        pills_data = [("AI SEARCH", 0), ("ASSISTANT", 1), ("VOICE HUD", 2)]
         for label, idx in pills_data:
             btn = QPushButton(label)
             btn.setFixedHeight(28)
@@ -1666,15 +1673,62 @@ class MainWindow(QMainWindow):
             """)
         self._refresh_status_strip()
 
+    def _apply_mic_telemetry(self, snapshot: dict) -> None:
+        """Apply measured mic state on the Qt main thread."""
+        if not isinstance(snapshot, dict):
+            return
+        allowed = {
+            "UNINITIALIZED", "STARTING", "ACTIVE", "DEGRADED",
+            "DISCONNECTED", "ERROR",
+        }
+        state = str(snapshot.get("state") or "UNINITIALIZED").upper()
+        if state not in allowed:
+            state = "ERROR"
+        self._mic_telemetry = {
+            "state": state,
+            "stream_open": bool(snapshot.get("stream_open")),
+            "device": str(snapshot.get("device") or "System default")[:120],
+            "frame_age_seconds": snapshot.get("frame_age_seconds"),
+            "callback_count": int(snapshot.get("callback_count") or 0),
+            "error": str(snapshot.get("error") or "")[:240],
+            "assistant_sleeping": bool(snapshot.get("assistant_sleeping")),
+            "wake_detector_ready": bool(snapshot.get("wake_detector_ready")),
+        }
+        if hasattr(self, "_composer"):
+            self._composer.set_mic_telemetry(self._mic_telemetry)
+        self._refresh_status_strip()
+
     def _refresh_status_strip(self) -> None:
         if not hasattr(self, "_status_strip"):
             return
-        mic = ("MIC · MUTED", "MUTED_C") if self._muted else ("MIC · LIVE", "GREEN")
+        if self._muted:
+            mic = ("MIC · MUTED", "MUTED_C")
+        else:
+            state = str(self._mic_telemetry.get("state") or "UNINITIALIZED")
+            age = self._mic_telemetry.get("frame_age_seconds")
+            if state == "ACTIVE" and isinstance(age, (int, float)) and age <= 1.5:
+                mic = ("MIC · LIVE", "GREEN")
+            elif state == "STARTING":
+                mic = ("MIC · STARTING", "ACC")
+            elif state == "DEGRADED":
+                mic = ("MIC · DEGRADED", "ACC")
+            elif state == "ERROR":
+                mic = ("MIC · ERROR", "MUTED_C")
+            elif state == "DISCONNECTED":
+                mic = ("MIC · OFFLINE", "MUTED_C")
+            else:
+                mic = ("MIC · NOT STARTED", "TEXT_DIM")
         self._status_strip.set_items([
             (f"ENGINE · {getattr(self, '_engine_label', 'GEMINI LIVE')}", "GREEN"),
             mic,
             (f"PROTOCOL · {APP_PROTOCOL}", "PRI"),
         ])
+        error = str(self._mic_telemetry.get("error") or "")
+        device = str(self._mic_telemetry.get("device") or "System default")
+        if error:
+            self._status_strip.setToolTip(f"Microphone: {error} · Device: {device}")
+        else:
+            self._status_strip.setToolTip(f"Microphone device: {device}")
 
     def _build_left_panel(self) -> QWidget:
         # 1. Telemetry Container (Systems, Network Sparkline, Status rows)
@@ -2856,7 +2910,8 @@ class MainWindow(QMainWindow):
                 s = self.wake_get_state()
                 return {"ready": bool(s.get("ready")),
                         "enabled": bool(s.get("enabled")),
-                        "awake": bool(s.get("awake"))}
+                        "awake": bool(s.get("awake")),
+                        "detector_running": bool(s.get("detector_running"))}
             except Exception:
                 pass
         # Before JarvisLive has wired its callback (drawer built at startup).
@@ -2867,7 +2922,7 @@ class MainWindow(QMainWindow):
             ready, enabled = is_ready(), get_wake_word_enabled()
         except Exception:
             pass
-        return {"ready": ready, "enabled": enabled, "awake": True}
+        return {"ready": ready, "enabled": enabled, "awake": True, "detector_running": False}
 
     def _refresh_wake_btns(self):
         if not hasattr(self, '_wake_btn'):
@@ -2876,18 +2931,28 @@ class MainWindow(QMainWindow):
         _on, _off = btn_css("on"), btn_css("off")
         self._wake_btn.setEnabled(True)
         if not st["ready"]:
-            self._wake_btn.setText("⬇  WAKE WORD: DOWNLOAD")
+            self._wake_btn.setText("WAKE WORD: INSTALL MODEL")
             self._wake_btn.setStyleSheet(_off)
+            self._wake_btn.setToolTip("The wake-word model is not installed on this system.")
             self._wake_sleep_btn.hide()
-        elif st["enabled"]:
-            self._wake_btn.setText("🎙  WAKE WORD: ON")
-            self._wake_btn.setStyleSheet(_on)
+        elif st["enabled"] and not st.get("detector_running", False):
+            self._wake_btn.setText("WAKE WORD: DETECTOR OFFLINE")
+            self._wake_btn.setStyleSheet(_off)
+            self._wake_btn.setToolTip("The model is installed and wake mode is enabled, but the inference worker is not running. Toggle wake mode off and on to retry.")
             self._wake_sleep_btn.show()
-            self._wake_sleep_btn.setText("😴  SLEEP NOW" if st["awake"] else "👂  WAKE NOW")
+            self._wake_sleep_btn.setText("SLEEP NOW" if st["awake"] else "WAKE NOW · MANUAL")
+            self._wake_sleep_btn.setStyleSheet(_off)
+        elif st["enabled"]:
+            self._wake_btn.setText("WAKE WORD: ON")
+            self._wake_btn.setStyleSheet(_on)
+            self._wake_btn.setToolTip("The wake detector inference worker is running.")
+            self._wake_sleep_btn.show()
+            self._wake_sleep_btn.setText("SLEEP NOW" if st["awake"] else "WAKE NOW")
             self._wake_sleep_btn.setStyleSheet(_off)
         else:
-            self._wake_btn.setText("🎙  WAKE WORD: OFF")
+            self._wake_btn.setText("WAKE WORD: OFF")
             self._wake_btn.setStyleSheet(_off)
+            self._wake_btn.setToolTip("The model is installed. Wake-word detection is disabled.")
             self._wake_sleep_btn.hide()
 
     def _refresh_talk_btns(self):
@@ -3522,6 +3587,7 @@ class MainWindow(QMainWindow):
             self._workspace.set_state(state)
         if hasattr(self, "_context_panel"):
             self._context_panel.set_voice_state(state)
+        self._refresh_status_strip()
 
     def _check_config(self) -> bool:
         d = _read_full_config()
