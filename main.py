@@ -1415,113 +1415,152 @@ class JarvisLive:
             return None
 
     async def _dispatch_text_command(self, text: str) -> None:
-        """Resolve context and specialists off the Qt thread, then dispatch once."""
-        try:
-            from core.permissions import set_current_speaker, UserRole
-            set_current_speaker(UserRole.OWNER)
-        except Exception:
-            pass
+        """Run a local typed command in an isolated Local Operator turn."""
+        from core.permissions import LOCAL_OPERATOR_MODE, UserRole
+        role = UserRole.LOCAL_OPERATOR if LOCAL_OPERATOR_MODE else UserRole.UNKNOWN
+        await self._run_command_turn(
+            str(text or ""), role=role, origin="local", include_specialists=True
+        )
 
-        # Short-hint resolution is local and bounded; specialist calls can perform
-        # model/network work and therefore must never run on the GUI thread.
-        try:
-            from core.context_resolver import get_context_resolver
-            resolver = get_context_resolver()
-            resolved = resolver.resolve(text)
-            resolver.record_turn("user", text)
-            if resolved.is_short_hint and resolved.resolved_query != text:
-                print(f"[ContextResolver] Short hint {text!r} → {resolved.resolved_query!r}")
-                text = resolved.resolved_query
-        except Exception as exc:
-            self.ui.write_log(f"SYS: Context resolution skipped: {str(exc)[:160]}")
+    async def _run_command_turn(self, text: str, *, role, origin: str,
+                                include_specialists: bool) -> None:
+        """Serialize one typed/remote request and retain its role through tools."""
+        if not text.strip():
+            return
 
-        try:
-            from core.specialist_orchestrator import get_specialist_orchestrator
-            orchestrator = get_specialist_orchestrator()
-            self.ui.set_state("THINKING")
-            route_res = await asyncio.wait_for(
-                asyncio.to_thread(orchestrator.route_query, text), timeout=45.0
-            )
-            response = str(route_res.get("response") or "").strip()
-            if route_res.get("handled") and response:
-                source = str(route_res.get("source") or "Specialist Intelligence")
-                domains = route_res.get("handled_domains") or route_res.get("domains") or []
-                domain_label = ", ".join(str(x) for x in domains[:4])
-                warnings = route_res.get("warnings") or []
-                if warnings:
-                    response += (
-                        "\n\n---\n\n**Partial specialist result:** "
-                        + ", ".join(str(w) for w in warnings[:4])
-                        + ". The unavailable specialist result was not fabricated."
+        async def _run_locked() -> None:
+            from core.permissions import set_current_speaker, UserRole, LOCAL_OPERATOR_MODE
+            set_current_speaker(role)
+            self._command_context_active.set()
+            sent_to_session = False
+            completed = False
+            try:
+                if self._wake_enabled and not self._awake:
+                    self.wake(reason=f"{origin} command")
+
+                # Context resolver and specialists are intentionally local to
+                # this request. Remote dashboard requests do not run privileged
+                # specialist code; they are restricted to the public model/tool path.
+                try:
+                    from core.context_resolver import get_context_resolver
+                    resolver = get_context_resolver()
+                    resolved = resolver.resolve(text)
+                    resolver.record_turn("user", text)
+                    if resolved.is_short_hint and resolved.resolved_query != text:
+                        print(f"[ContextResolver] Short hint {text!r} -> {resolved.resolved_query!r}")
+                        text = resolved.resolved_query
+                except Exception as exc:
+                    self.ui.write_log(f"SYS: Context resolution skipped: {str(exc)[:160]}")
+
+                if include_specialists:
+                    try:
+                        from core.specialist_orchestrator import get_specialist_orchestrator
+                        orchestrator = get_specialist_orchestrator()
+                        self.ui.set_state("THINKING")
+                        route_res = await asyncio.wait_for(
+                            asyncio.to_thread(orchestrator.route_query, text), timeout=45.0
+                        )
+                        response = str(route_res.get("response") or "").strip()
+                        if route_res.get("handled") and response:
+                            source = str(route_res.get("source") or "Specialist Intelligence")
+                            domains = route_res.get("handled_domains") or route_res.get("domains") or []
+                            domain_label = ", ".join(str(x) for x in domains[:4])
+                            warnings = route_res.get("warnings") or []
+                            if warnings:
+                                response += (
+                                    "\n\n---\n\n**Partial specialist result:** "
+                                    + ", ".join(str(w) for w in warnings[:4])
+                                    + ". The unavailable specialist result was not fabricated."
+                                )
+                            self.ui.write_log(f"JARVIS ({source}): Specialist result ready.")
+                            self.ui.show_content(
+                                f"Specialist Analysis · {domain_label or source}", response
+                            )
+                            self.speak(
+                                "The specialist analysis is ready in the workspace. "
+                                "I have kept the source visible for you."
+                            )
+                            completed = True
+                            return
+                    except asyncio.TimeoutError:
+                        self.ui.write_log(
+                            "SYS: Specialist analysis timed out; continuing with the main assistant."
+                        )
+                    except Exception as exc:
+                        self.ui.write_log(
+                            f"SYS: Specialist route unavailable; using the main assistant ({str(exc)[:140]})."
+                        )
+
+                if not self.session:
+                    self.ui.write_log(f"SYS: Connecting to dispatch {text[:90]!r}…")
+                    self._conn_backoff = 1
+                    self.request_reconnect(keep_context=True, reason=f"{origin} text command")
+                    for _ in range(100):
+                        if self.session:
+                            break
+                        await asyncio.sleep(0.1)
+
+                if not self.session:
+                    self.ui.write_log(
+                        f"SYS: Main model did not reconnect; {origin} command was not sent."
                     )
-                self.ui.write_log(
-                    f"JARVIS ({source}): Specialist result ready."
-                )
-                self.ui.show_content(
-                    f"Specialist Analysis · {domain_label or source}", response
-                )
-                self.speak(
-                    "The specialist analysis is ready in the workspace. "
-                    "I have kept the source visible for you."
-                )
-                return
-        except asyncio.TimeoutError:
-            self.ui.write_log(
-                "SYS: Specialist analysis timed out; continuing with the main assistant."
-            )
-        except Exception as exc:
-            self.ui.write_log(
-                f"SYS: Specialist route unavailable; using the main assistant ({str(exc)[:140]})."
-            )
+                    self.ui.set_state("DISCONNECTED")
+                    return
 
-        if self._wake_enabled and not self._awake:
-            self.wake(reason="typed command")
-        if not self._loop:
-            return
-
-        if not self.session:
-            self.ui.write_log(f"SYS: Connecting to dispatch {text[:90]!r}…")
-            self._conn_backoff = 1
-            self.request_reconnect(keep_context=True, reason="text command")
-
-            async def _dispatch_when_ready():
-                for _ in range(100):
-                    if self.session:
-                        try:
-                            self.ui.set_state("THINKING")
-                            await self.session.send_client_content(
-                                turns={"role": "user", "parts": [{"text": text}]},
-                                turn_complete=True,
-                            )
-                            return
-                        except Exception as exc:
-                            self.ui.write_log(
-                                f"SYS: Text dispatch failed after reconnect: {str(exc)[:160]}"
-                            )
-                            self.request_reconnect(
-                                keep_context=True, reason="text dispatch failed"
-                            )
-                            self.ui.set_state("DISCONNECTED")
-                            return
-                    await asyncio.sleep(0.1)
-                self.ui.write_log(
-                    "SYS: Main model did not reconnect in 10 seconds; command was not sent."
+                if self._turn_done_event:
+                    self._turn_done_event.clear()
+                self._response_has_tool_call = False
+                self.ui.set_state("THINKING")
+                await self.session.send_client_content(
+                    turns={"role": "user", "parts": [{"text": text}]},
+                    turn_complete=True,
                 )
+                sent_to_session = True
+
+                if self._turn_done_event:
+                    try:
+                        await asyncio.wait_for(self._turn_done_event.wait(), timeout=90.0)
+                        completed = True
+                    except asyncio.TimeoutError:
+                        self.ui.write_log(
+                            f"SYS: {origin.capitalize()} command timed out; reconnecting to discard any late tool context."
+                        )
+                        old_session = self.session
+                        self.request_reconnect(keep_context=True, reason=f"{origin} command timeout")
+                        # Keep remote requests quarantined until the old session is
+                        # torn down. The UNKNOWN role below is the fail-closed fallback.
+                        for _ in range(100):
+                            if self.session is not old_session:
+                                break
+                            await asyncio.sleep(0.1)
+                else:
+                    completed = True
+
+                if origin == "remote" and completed:
+                    self.ui.write_log("[Remote]: Command turn completed.")
+            except Exception as exc:
+                self.ui.write_log(f"SYS: {origin.capitalize()} command failed: {str(exc)[:180]}")
                 self.ui.set_state("DISCONNECTED")
+                if sent_to_session:
+                    self.request_reconnect(keep_context=True, reason=f"{origin} dispatch failed")
+            finally:
+                # A remote turn that was sent but never completed must not become
+                # a local operator after timeout: any late tool call stays UNKNOWN.
+                if origin == "remote" and sent_to_session and not completed:
+                    set_current_speaker(UserRole.UNKNOWN)
+                else:
+                    set_current_speaker(
+                        UserRole.LOCAL_OPERATOR if LOCAL_OPERATOR_MODE else UserRole.UNKNOWN
+                    )
+                self._command_context_active.clear()
 
-            self._keep_task(asyncio.create_task(_dispatch_when_ready()))
-            return
+        lock = self._turn_context_lock
+        if lock is None:
+            await _run_locked()
+        else:
+            async with lock:
+                await _run_locked()
 
-        try:
-            self.ui.set_state("THINKING")
-            await self.session.send_client_content(
-                turns={"role": "user", "parts": [{"text": text}]},
-                turn_complete=True,
-            )
-        except Exception as exc:
-            self.ui.write_log(f"SYS: Could not send command: {str(exc)[:160]}")
-            self.ui.set_state("DISCONNECTED")
-            self.request_reconnect(keep_context=True, reason="text command send failed")
 
     def _tail_active(self) -> bool:
         """True while the speakers may still be finishing our last sentence."""
