@@ -3456,6 +3456,12 @@ class JarvisLive:
                     self.out_queue        = asyncio.Queue(maxsize=200)
                     self._turn_done_event = asyncio.Event()
                     self._rx_deadline     = None
+                    if self._remote_context_quarantined:
+                        self._remote_context_quarantined = False
+                        self._command_context_active.clear()
+                        from core.permissions import get_default_local_role, set_current_speaker
+                        set_current_speaker(get_default_local_role())
+                        self.ui.write_log("SYS: Remote command quarantine cleared after a fresh session connected.")
 
                     # Reset transient state that must not carry over from a previous session
                     self._pending_vision       = None
