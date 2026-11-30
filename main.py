@@ -644,6 +644,7 @@ class JarvisLive:
         self._turn_context_lock: asyncio.Lock | None = None
         self._command_context_active = threading.Event()
         self._phone_audio_context_active = threading.Event()
+        self._remote_context_quarantined = False
         self._response_has_tool_call = False
         self._is_speaking         = False
         self._speaking_lock       = threading.Lock()
