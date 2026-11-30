@@ -60,6 +60,10 @@ SECURITY_OWNER_ONLY         = SecurityTier.OWNER_ONLY.value
 SECURITY_HIGH_RISK          = SecurityTier.HIGH_RISK_FINANCIAL.value
 
 # Global Speaker State for current session / turn
+# Reversible temporary mode requested for local desktop use. Set False to restore
+# the normal biometric/speaker-verification path.
+LOCAL_OPERATOR_MODE = True
+
 # Default to the local desktop operator; Owner must be established by a real session.
 _current_speaker: UserRole = UserRole.LOCAL_OPERATOR
 
