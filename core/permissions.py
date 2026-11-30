@@ -199,9 +199,19 @@ LOCAL_OPERATOR_OWNER_ACTIONS: Set[str] = {
     "screen_process",
     "visual_recon",
     "rea_tool",
+    "browser_control",
     "system_status",
     "close_camera",
     "undo",
+}
+
+# Browser actions available to LOCAL_OPERATOR are limited to navigation and
+# page reading/scanning. DOM interaction, typing, form submission and closing
+# user tabs remain OWNER_ONLY.
+LOCAL_OPERATOR_BROWSER_READ_ACTIONS: Set[str] = {
+    "go_to", "search", "new_tab", "browse", "scan", "deep_scan",
+    "inspect", "inspect_page", "scroll_and_scan", "get_text", "get_url",
+    "scroll", "back", "forward", "reload", "list_browsers",
 }
 
 ACTION_SECURITY_TIERS = ACTION_SECURITY_LEVELS
@@ -441,10 +451,14 @@ def check_permission(
     # AUTHORIZED tools and an explicit list of bounded local workflows, but
     # Owner-only remote/device/identity operations and financial actions stay gated.
     if speaker_auth_state == "LOCAL_OPERATOR":
-        allowed = (
-            tier_str == SECURITY_AUTHORIZED
-            or (tier_str == SECURITY_OWNER_ONLY and action_name in LOCAL_OPERATOR_OWNER_ACTIONS)
-        )
+        if action_name == "browser_control":
+            browser_action = str((parameters or {}).get("action") or "").strip().lower()
+            allowed = browser_action in LOCAL_OPERATOR_BROWSER_READ_ACTIONS
+        else:
+            allowed = (
+                tier_str == SECURITY_AUTHORIZED
+                or (tier_str == SECURITY_OWNER_ONLY and action_name in LOCAL_OPERATOR_OWNER_ACTIONS)
+            )
         _log_audit(
             "CHECK_PERM", speaker_name, action_name, allowed,
             "Local operator scoped grant" if allowed else "Local operator blocked privileged action"
