@@ -84,6 +84,22 @@ def set_current_speaker(role: UserRole | str) -> None:
 def get_current_speaker() -> str:
     return _current_speaker.value
 
+def get_default_local_role() -> UserRole:
+    """Return the correct role for a local desktop interaction.
+
+    Temporary no-biometric mode maps to LOCAL_OPERATOR. When that mode is
+    disabled, Owner is restored only if a valid owner session exists.
+    """
+    if LOCAL_OPERATOR_MODE:
+        return UserRole.LOCAL_OPERATOR
+    try:
+        from core.owner_session import get_owner_session
+        if get_owner_session().is_owner_session_active():
+            return UserRole.OWNER
+    except Exception:
+        pass
+    return UserRole.UNKNOWN
+
 # Tool Classification Catalog
 ACTION_SECURITY_LEVELS: Dict[str, str] = {
     # Public (Anyone including guest can ask)
