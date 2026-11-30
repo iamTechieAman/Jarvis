@@ -60,6 +60,32 @@ class TestLocalOperatorPermissions(unittest.TestCase):
         self.assertFalse(private_ok)
         self.assertFalse(authorized_ok)
 
+    def test_plugin_security_tiers_are_explicit_and_unknown_plugins_fail_closed(self):
+        permissions.set_current_speaker(permissions.UserRole.LOCAL_OPERATOR)
+        self.assertEqual(
+            permissions.PLUGIN_SECURITY_LEVELS["telegram_remote"],
+            permissions.SECURITY_OWNER_ONLY,
+        )
+        self.assertEqual(
+            permissions.PLUGIN_SECURITY_LEVELS.get("unreviewed_plugin", permissions.SECURITY_OWNER_ONLY),
+            permissions.SECURITY_OWNER_ONLY,
+        )
+        remote_ok, _ = permissions.check_permission(
+            permissions.PLUGIN_SECURITY_LEVELS["telegram_remote"], "plugin_telegram_remote"
+        )
+        local_ok, _ = permissions.check_permission(
+            permissions.PLUGIN_SECURITY_LEVELS["smart_lights"], "plugin_smart_lights"
+        )
+        self.assertFalse(remote_ok)
+        self.assertTrue(local_ok)
+
+    def test_default_local_role_reflects_reversible_mode(self):
+        with patch.object(permissions, "LOCAL_OPERATOR_MODE", True):
+            self.assertEqual(permissions.get_default_local_role(), permissions.UserRole.LOCAL_OPERATOR)
+        with patch.object(permissions, "LOCAL_OPERATOR_MODE", False):
+            with patch("core.owner_session.get_owner_session", return_value=_InactiveOwnerSession()):
+                self.assertEqual(permissions.get_default_local_role(), permissions.UserRole.UNKNOWN)
+
     def test_owner_role_without_active_session_is_not_owner(self):
         permissions.set_current_speaker(permissions.UserRole.OWNER)
         with patch("core.owner_session.get_owner_session", return_value=_InactiveOwnerSession()):
