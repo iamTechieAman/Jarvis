@@ -46,6 +46,21 @@ class TestLocalOperatorPermissions(unittest.TestCase):
                 allowed, _ = permissions.check_permission(action)
                 self.assertFalse(allowed)
 
+    def test_local_operator_browser_read_actions_are_scoped(self):
+        permissions.set_current_speaker(permissions.UserRole.LOCAL_OPERATOR)
+        for action in ("go_to", "search", "browse", "deep_scan", "get_text", "get_url"):
+            with self.subTest(action=action):
+                allowed, _ = permissions.check_permission(
+                    "browser_control", parameters={"action": action}
+                )
+                self.assertTrue(allowed)
+        for action in ("click", "smart_click", "type", "smart_type", "fill_form", "press", "close_all"):
+            with self.subTest(action=action):
+                allowed, _ = permissions.check_permission(
+                    "browser_control", parameters={"action": action}
+                )
+                self.assertFalse(allowed)
+
     def test_unknown_action_fails_closed(self):
         permissions.set_current_speaker(permissions.UserRole.LOCAL_OPERATOR)
         allowed, _ = permissions.check_permission("new_unregistered_tool")
