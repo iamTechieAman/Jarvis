@@ -1207,6 +1207,17 @@ class JarvisLive:
                         self.ui.set_state("LISTENING")
                     self._last_user_speech = 0.0
 
+            # If UI is stuck in SPEAKING or _is_speaking is True while audio queue has been empty for > 5s:
+            if self._is_speaking and (self.audio_in_queue is None or self.audio_in_queue.empty()):
+                if not hasattr(self, "_speaking_empty_since") or getattr(self, "_speaking_empty_since", 0.0) == 0.0:
+                    self._speaking_empty_since = now
+                elif now - self._speaking_empty_since > 5.0:
+                    print("[JARVIS] ⏱️ Speaking state stuck without queued audio — resetting to LISTENING")
+                    self.set_speaking(False)
+                    self._speaking_empty_since = 0.0
+            else:
+                self._speaking_empty_since = 0.0
+
             deadline = self._rx_deadline
             if deadline is None or now < deadline:
                 continue
@@ -2551,6 +2562,7 @@ class JarvisLive:
         except Exception:
             pass
 
+        idle_count = 0
         try:
             while True:
                 try:
@@ -2558,14 +2570,15 @@ class JarvisLive:
                         self.audio_in_queue.get(),
                         timeout=0.1
                     )
+                    idle_count = 0
                 except asyncio.TimeoutError:
-                    if (
-                        self._turn_done_event
-                        and self._turn_done_event.is_set()
-                        and self.audio_in_queue.empty()
-                    ):
-                        self.set_speaking(False)
-                        self._turn_done_event.clear()
+                    idle_count += 1
+                    if (self.audio_in_queue is None or self.audio_in_queue.empty()) and self._is_speaking:
+                        turn_done = bool(self._turn_done_event and self._turn_done_event.is_set())
+                        if turn_done or idle_count >= 3:
+                            self.set_speaking(False)
+                            if self._turn_done_event:
+                                self._turn_done_event.clear()
                     continue
 
                 self.set_speaking(True)

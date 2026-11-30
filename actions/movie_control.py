@@ -46,10 +46,8 @@ def movie_control_handler(parameters: Dict[str, Any], player=None, speak=None) -
             player.write_log(f"🎬 Movie Cinema Play: {title} via {active_player}")
             player.show_content(
                 f"Cinema: {title}",
-                f"Title: {title}\nPlayer: {active_player} (IPC Active)\nStatus: Streaming..."
+                f"Title: {title}\nPlayer: {active_player}\nStatus: Playing in external player"
             )
-            if hasattr(player, "show_video") and callable(player.show_video) and res.get("url"):
-                player.show_video(res["url"], title)
         return msg
 
     elif action in ("continue", "resume_history"):

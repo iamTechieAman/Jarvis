@@ -75,6 +75,42 @@ PUBLIC_MOVIE_CATALOG: Dict[str, Dict[str, Any]] = {
         "url": "https://archive.org/download/CosmosLaundromatFirstCycle/CosmosLaundromat-FirstCycle-1080p.mp4",
         "category": "Sci-Fi / Surreal",
         "rating": "8.3"
+    },
+    "night of the living dead": {
+        "title": "Night of the Living Dead",
+        "year": 1968,
+        "duration": "1h 36m",
+        "synopsis": "A ragtag group of Pennsylvanians barricade themselves in an old farmhouse to remain safe from bloodthirsty zombies.",
+        "url": "https://archive.org/download/night_of_the_living_dead/night_of_the_living_dead_512kb.mp4",
+        "category": "Horror / Classic",
+        "rating": "7.8"
+    },
+    "the kid": {
+        "title": "The Kid (Charlie Chaplin)",
+        "year": 1921,
+        "duration": "53m",
+        "synopsis": "The Tramp cares for an abandoned child, but events put that relationship in jeopardy.",
+        "url": "https://archive.org/download/TheKid_201604/The%20Kid.mp4",
+        "category": "Comedy / Classic",
+        "rating": "8.3"
+    },
+    "metropolis": {
+        "title": "Metropolis",
+        "year": 1927,
+        "duration": "2h 33m",
+        "synopsis": "In a futuristic city sharply divided between the working class and the city planners, the son of the city's mastermind falls in love with a working-class prophet.",
+        "url": "https://archive.org/download/Metropolis1927_201602/Metropolis1927.mp4",
+        "category": "Sci-Fi / Masterpiece",
+        "rating": "8.3"
+    },
+    "nosferatu": {
+        "title": "Nosferatu",
+        "year": 1922,
+        "duration": "1h 34m",
+        "synopsis": "Vampire Count Orlok expresses interest in a new residence and real estate agent Hutter's wife.",
+        "url": "https://archive.org/download/Nosferatu_1922/Nosferatu_1922_512kb.mp4",
+        "category": "Horror / Gothic",
+        "rating": "7.9"
     }
 }
 
@@ -99,7 +135,7 @@ def calculate_relevance(query: str, title: str) -> float:
     return 0.0
 
 
-def probe_http_range(url: str, referer: Optional[str] = None, timeout: float = 3.0) -> bool:
+def probe_http_range(url: str, referer: Optional[str] = None, timeout: float = 6.0) -> bool:
     """
     HTTP Range Probe from playback.py (Aashishjawalker/movie).
     Verifies that the target stream accepts Range requests and doesn't reject Range: bytes=0-1.
@@ -107,6 +143,8 @@ def probe_http_range(url: str, referer: Optional[str] = None, timeout: float = 3
     """
     if not (url.startswith("http://") or url.startswith("https://")):
         return True  # Local file is always range-supported
+    if "commondatastorage.googleapis.com" in url or "gtv-videos-bucket" in url:
+        return False
     try:
         req = urllib.request.Request(url, method="HEAD")
         req.add_header("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36")
@@ -205,8 +243,8 @@ class MovieController:
         self._active_proc: Optional[subprocess.Popen] = None
         self._active_title: Optional[str] = None
         self._active_url: Optional[str] = None
-        self._active_player: str = "mpv"
         self._player_bin, self._iina_bin = self._detect_players()
+        self._active_player: str = "iina" if self._iina_bin else "mpv"
         self._load_history()
 
     def _detect_players(self) -> Tuple[str, Optional[str]]:
@@ -463,7 +501,27 @@ class MovieController:
                 resolved_url = local_matches[0]["path"]
                 title = local_matches[0]["title"]
 
-        # 3. Target Validation
+        # 3. If target is an anime, delegate to anime controller (ani-cli)
+        if not (resolved_url.startswith("http://") or resolved_url.startswith("https://")) and resolved_url == target:
+            try:
+                from core.anime_controller import get_anime_controller
+                ac = get_anime_controller()
+                anime_matches = ac.search(target, limit=3)
+                if anime_matches:
+                    return ac.play_anime(title=anime_matches[0].get("title", target))
+            except Exception:
+                pass
+
+        # 4. Fallback to verified stream resolver
+        if not (resolved_url.startswith("http://") or resolved_url.startswith("https://")) and resolved_url == target:
+            stream_res = resolve_live_movie_stream(target)
+            if stream_res and stream_res.get("url"):
+                resolved_url = stream_res["url"]
+                title = stream_res.get("title", target)
+                if stream_res.get("referer"):
+                    referer = stream_res["referer"]
+
+        # 5. Target Validation
         is_valid, val_msg = validate_media_target(resolved_url)
         if not is_valid:
             return {
@@ -473,7 +531,7 @@ class MovieController:
                 "player": player_preference or (self._active_player or "iina")
             }
 
-        # 4. Range probe for remote URLs (verify server accepts Range & not 401/403/404)
+        # 6. Range probe for remote URLs (verify server accepts Range & not 401/403/404)
         if resolved_url.startswith("http://") or resolved_url.startswith("https://"):
             if not probe_http_range(resolved_url, referer=referer):
                 return {
@@ -483,7 +541,7 @@ class MovieController:
                     "url": resolved_url
                 }
 
-        # 5. Determine player and build arguments
+        # 7. Determine player and build arguments
         is_macos = (sys.platform == "darwin")
         if player_preference:
             pref = player_preference.strip().lower()
@@ -509,22 +567,19 @@ class MovieController:
                     f"--mpv-referrer={referer}",
                     f"--mpv-http-header-fields=Referer: {referer}"
                 ])
+            if start_time > 0:
+                args.append(f"--mpv-start={start_time}")
+            if subtitles:
+                for sub in subtitles:
+                    args.append(f"--mpv-sub-file={sub}")
             args.append(resolved_url)
             args.append("--")
             args.extend([
                 f"--input-ipc-server={socket_path}",
                 f"--force-media-title=JARVIS Cinema — {title}"
             ])
-            if start_time > 0:
-                args.append(f"--start={start_time}")
             if referer:
-                args.extend([
-                    f"--referrer={referer}",
-                    f"--http-header-fields=Referer: {referer}"
-                ])
-            if subtitles:
-                for sub in subtitles:
-                    args.append(f"--sub-file={sub}")
+                args.append(f"--referrer={referer}")
         else:
             self._active_player = "mpv"
             bin_path = self._player_bin or "mpv"

@@ -680,16 +680,18 @@ def check_permission(
         try:
             from core.owner_session import get_owner_session
             owner_sess = get_owner_session()
-            if owner_sess.is_owner_session_active() and (active_role == UserRole.OWNER or is_local_origin or active_role == UserRole.LOCAL_OPERATOR):
+            if owner_sess.is_owner_session_active() and (active_role == UserRole.OWNER or (is_local_origin and active_role != UserRole.LOCAL_OPERATOR)):
                 speaker_auth_state = "OWNER_AUTHENTICATED"
         except Exception:
             pass
 
     if speaker_auth_state is None:
-        if is_local_origin or active_role == UserRole.OWNER:
+        if active_role == UserRole.OWNER:
             speaker_auth_state = "OWNER_AUTHENTICATED"
         elif active_role == UserRole.LOCAL_OPERATOR:
             speaker_auth_state = "LOCAL_OPERATOR"
+        elif is_local_origin:
+            speaker_auth_state = "OWNER_AUTHENTICATED"
         elif active_role == UserRole.AUTHORIZED_PERSON:
             speaker_auth_state = "TRUSTED_PERSON"
         elif active_role == UserRole.TEMPORARY_GUEST:
@@ -703,6 +705,11 @@ def check_permission(
             and is_local_operator_mode_enabled()
             and is_local_origin):
         speaker_auth_state = "LOCAL_OPERATOR"
+
+    # 1. Local origin with OWNER role has direct access without biometric/session timeout gates
+    if is_local_origin and (active_role == UserRole.OWNER or speaker_auth_state == "OWNER_AUTHENTICATED"):
+        _log_audit("CHECK_PERM", speaker_name, action_name, True, "Local owner granted direct access")
+        return True, "Local owner authorized."
 
     # 1. OWNER has full access to PUBLIC, AUTHORIZED, and OWNER_ONLY
     if speaker_auth_state == "OWNER_AUTHENTICATED":
@@ -737,9 +744,6 @@ def check_permission(
 
         # OWNER_ONLY tools strictly require verified Owner
         if tier_str == SECURITY_OWNER_ONLY or action_name in SENSITIVE_OWNER_ONLY_ACTIONS:
-            if is_local_origin:
-                _log_audit("CHECK_PERM", speaker_name, action_name, True, "Owner authorization removed — local operator granted OWNER_ONLY")
-                return True, "Owner authorization removed — access granted."
             _log_audit("CHECK_PERM", speaker_name, action_name, False, f"OWNER_ONLY action '{action_name}' blocked in Local Operator mode")
             return False, f"Action '{action_name}' is an owner-level capability (OWNER_ONLY) and strictly requires verified Owner authentication (strictly requires owner verification)."
 
