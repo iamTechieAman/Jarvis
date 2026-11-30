@@ -1543,13 +1543,23 @@ class JarvisLive:
                             f"SYS: {origin.capitalize()} command timed out; reconnecting to discard any late tool context."
                         )
                         old_session = self.session
-                        self.request_reconnect(keep_context=True, reason=f"{origin} command timeout")
-                        # Keep remote requests quarantined until the old session is
-                        # torn down. The UNKNOWN role below is the fail-closed fallback.
+                        self.request_reconnect(
+                            keep_context=(origin != "remote"),
+                            reason=f"{origin} command timeout"
+                        )
+                        # Remote turn resumption is intentionally discarded. If
+                        # the old session remains alive, keep the microphone and
+                        # all subsequent commands quarantined until a new session.
                         for _ in range(100):
                             if self.session is not old_session:
                                 break
                             await asyncio.sleep(0.1)
+                        if origin == "remote" and self.session is old_session:
+                            remote_quarantine = True
+                            self._remote_context_quarantined = True
+                            self.ui.write_log(
+                                "SEC: Old remote session did not close; commands are paused until reconnect."
+                            )
                 else:
                     completed = True
 
@@ -1567,7 +1577,8 @@ class JarvisLive:
                     set_current_speaker(UserRole.UNKNOWN)
                 else:
                     set_current_speaker(get_default_local_role())
-                self._command_context_active.clear()
+                if not remote_quarantine:
+                    self._command_context_active.clear()
 
         lock = self._turn_context_lock
         if lock is None:
