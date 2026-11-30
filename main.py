@@ -643,6 +643,7 @@ class JarvisLive:
         self._loop                     = None
         self._turn_context_lock: asyncio.Lock | None = None
         self._command_context_active = threading.Event()
+        self._phone_audio_context_active = threading.Event()
         self._response_has_tool_call = False
         self._is_speaking         = False
         self._speaking_lock       = threading.Lock()
@@ -2282,7 +2283,8 @@ class JarvisLive:
 
             # Do not mix live microphone audio into a typed/remote request turn.
             # The request context remains isolated until its assistant turn completes.
-            if self._command_context_active.is_set():
+            if (self._command_context_active.is_set()
+                    or self._phone_audio_context_active.is_set()):
                 return
 
             # ── Voice Match / Speaker Verification gate ─────────────────────
@@ -2564,6 +2566,7 @@ class JarvisLive:
                                     set_current_speaker(
                                         UserRole.LOCAL_OPERATOR if LOCAL_OPERATOR_MODE else UserRole.UNKNOWN
                                     )
+                                    self._phone_audio_context_active.clear()
 
                             # If this turn_complete ends an interrupted response, clear the
                             # flag and skip all further processing for that turn.
