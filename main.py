@@ -641,6 +641,9 @@ class JarvisLive:
         self.audio_in_queue       = None
         self.out_queue            = None
         self._loop                     = None
+        self._turn_context_lock: asyncio.Lock | None = None
+        self._command_context_active = threading.Event()
+        self._response_has_tool_call = False
         self._is_speaking         = False
         self._speaking_lock       = threading.Lock()
         self._phone_active        = False   # True while phone mic is streaming; pauses PC mic
@@ -2238,10 +2241,15 @@ class JarvisLive:
             if self._ptt_enabled and not self._ptt_held:
                 return
 
+            # Do not mix live microphone audio into a typed/remote request turn.
+            # The request context remains isolated until its assistant turn completes.
+            if self._command_context_active.is_set():
+                return
+
             # ── Voice Match / Speaker Verification gate ─────────────────────
-            # When Voice Match is enabled and calibrated, verify speech over a stable window
-            # without dropping individual micro-frames.
-            if voice_verifier.is_voice_match_enabled():
+            # Local Operator Mode is the explicit temporary no-biometric mode.
+            from core.permissions import LOCAL_OPERATOR_MODE
+            if not LOCAL_OPERATOR_MODE and voice_verifier.is_voice_match_enabled():
                 try:
                     lvl = _pcm_level(indata)
                     if lvl > 0.05:
@@ -2437,6 +2445,11 @@ class JarvisLive:
                     # the branches below — a tool call, a transcript or a bare
                     # keepalive all count.
                     self._clear_stall()
+                    _tool_call = getattr(response, "tool_call", None)
+                    self._response_has_tool_call = bool(
+                        _tool_call is not None
+                        and getattr(_tool_call, "function_calls", None)
+                    )
 
                     _goaway = getattr(response, "go_away", None)
                     if _goaway is not None:
@@ -2493,14 +2506,25 @@ class JarvisLive:
                         if sc.input_transcription and sc.input_transcription.text:
                             txt = _clean_transcript(sc.input_transcription.text)
                             if txt:
+                                from core.permissions import LOCAL_OPERATOR_MODE, set_current_speaker, UserRole
+                                if LOCAL_OPERATOR_MODE and not self._command_context_active.is_set():
+                                    set_current_speaker(UserRole.LOCAL_OPERATOR)
                                 in_buf.append(txt)
                                 self._last_user_speech = time.monotonic()
                                 self.ui.set_state("THINKING")
                                 self._arm_stall()
 
                         if sc.turn_complete:
-                            if self._turn_done_event:
+                            # A tool-call turn is only an intermediate assistant turn.
+                            # Keep the caller permission context until tool results and
+                            # the final assistant response have completed.
+                            if self._turn_done_event and not self._response_has_tool_call:
                                 self._turn_done_event.set()
+                                if not self._command_context_active.is_set():
+                                    from core.permissions import LOCAL_OPERATOR_MODE, set_current_speaker, UserRole
+                                    set_current_speaker(
+                                        UserRole.LOCAL_OPERATOR if LOCAL_OPERATOR_MODE else UserRole.UNKNOWN
+                                    )
 
                             # If this turn_complete ends an interrupted response, clear the
                             # flag and skip all further processing for that turn.
@@ -3248,6 +3272,9 @@ class JarvisLive:
     async def run(self):
         self._loop = asyncio.get_event_loop()
         self._reconnect_event = asyncio.Event()
+        self._turn_context_lock = asyncio.Lock()
+        from core.permissions import LOCAL_OPERATOR_MODE, set_current_speaker, UserRole
+        set_current_speaker(UserRole.LOCAL_OPERATOR if LOCAL_OPERATOR_MODE else UserRole.UNKNOWN)
 
         # ── Wire the shared core services to the interface ───────────────────
         # The confirmation gate is useless without a way to ask, and a memory
@@ -3281,22 +3308,29 @@ class JarvisLive:
             print(f"[Dashboard] Disabled: {e}")
             self._dashboard = None
 
-        # ── H3.5 Startup Owner Face Recognition & Authentication ───────────
-        try:
-            from core.face_intelligence import get_face_intelligence_engine
-            face_engine = get_face_intelligence_engine()
-            face_res = face_engine.analyze_startup_owner_presence()
-            if face_res.face_detected and face_res.is_owner_match:
-                greeting = face_engine.generate_startup_greeting(face_res)
-                self.ui.write_log(f"SYS: Face Biometrics Verified — {face_res.matched_owner_name} authenticated.")
-                self.ui.write_log(f"JARVIS: \"{greeting}\"")
-                self._startup_greeting = greeting
-            elif face_res.face_detected and not face_res.is_owner_match:
-                self.ui.write_log("SYS: Face detected but does not match enrolled owner profile.")
-            elif face_res.error:
-                print(f"[FaceIntelligence] Startup check: {face_res.error}")
-        except Exception as e:
-            print(f"[FaceIntelligence] Startup face recognition bypassed: {e}")
+        # ── Optional biometric startup check ────────────────────────────────
+        # Local Operator Mode is a temporary no-prompt mode requested by the
+        # desktop owner. It must not create an Owner session or elevate remote
+        # dashboard requests.
+        from core.permissions import LOCAL_OPERATOR_MODE
+        if not LOCAL_OPERATOR_MODE:
+            try:
+                from core.face_intelligence import get_face_intelligence_engine
+                face_engine = get_face_intelligence_engine()
+                face_res = face_engine.analyze_startup_owner_presence()
+                if face_res.face_detected and face_res.is_owner_match:
+                    greeting = face_engine.generate_startup_greeting(face_res)
+                    self.ui.write_log(f"SYS: Face Biometrics Verified — {face_res.matched_owner_name} authenticated.")
+                    self.ui.write_log(f"JARVIS: {greeting}")
+                    self._startup_greeting = greeting
+                elif face_res.face_detected and not face_res.is_owner_match:
+                    self.ui.write_log("SYS: Face detected but does not match enrolled owner profile.")
+                elif face_res.error:
+                    print(f"[FaceIntelligence] Startup check: {face_res.error}")
+            except Exception as e:
+                print(f"[FaceIntelligence] Startup face recognition bypassed: {e}")
+        else:
+            self.ui.write_log("SYS: Local Operator Mode active — face/voice verification prompts are temporarily disabled.")
 
         while True:
             try:
