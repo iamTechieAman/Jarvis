@@ -175,6 +175,17 @@ ACTION_SECURITY_LEVELS: Dict[str, str] = {
     "undo": SECURITY_OWNER_ONLY,
 }
 
+# Plugin tools use a separate namespace. Unknown plugins are owner-only by
+# default; the small, reviewed set below is available in local operator mode.
+PLUGIN_SECURITY_LEVELS: Dict[str, str] = {
+    "build_guide": SECURITY_AUTHORIZED,
+    "excel_writer": SECURITY_AUTHORIZED,
+    "smart_lights": SECURITY_AUTHORIZED,
+    "telegram_remote": SECURITY_OWNER_ONLY,
+    "godmode_assistant": SECURITY_OWNER_ONLY,
+    "omninet_supertool": SECURITY_OWNER_ONLY,
+}
+
 # Local no-biometric mode is deliberately not an Owner session. These operations
 # are scoped to the local desktop and do not grant arbitrary remote/system access.
 LOCAL_OPERATOR_OWNER_ACTIONS: Set[str] = {
