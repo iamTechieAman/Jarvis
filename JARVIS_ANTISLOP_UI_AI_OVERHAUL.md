@@ -239,7 +239,7 @@ Before each surface is marked complete, report PASS / FAIL / N-A / UNVERIFIED wi
 - A timed-out remote turn discards session resumption; if the old session does not close, command and microphone input remain quarantined until a fresh session connects.
 
 ### Current CI evidence
-- GitHub Actions run `46406735787` completed successfully on the latest checked branch head `ec01df9e17858177f7a71acc87461176c9df613f`.
+- GitHub Actions run `46406887688` (run 11) completed successfully after the final code changes; the tested PR head included the phone-audio isolation and syntax-compile workflow.
 - `py_compile`: all changed Python application and test modules passed.
 - Specialist routing: 4/4 tests passed.
 - Local operator / remote guest / plugin / browser-scope permissions: 10/10 tests passed.
