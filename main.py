@@ -1432,6 +1432,15 @@ class JarvisLive:
         async def _run_locked() -> None:
             nonlocal text
             from core.permissions import set_current_speaker, UserRole, get_default_local_role
+            # A paired phone may be completing an audio turn. Do not let a
+            # text command replace its guest role until the server turn ends.
+            for _ in range(300):
+                if not self._phone_audio_context_active.is_set():
+                    break
+                await asyncio.sleep(0.1)
+            if self._phone_audio_context_active.is_set():
+                self.ui.write_log("SYS: Command queued behind an active phone audio turn; please retry after it finishes.")
+                return
             set_current_speaker(role)
             self._command_context_active.set()
             sent_to_session = False
