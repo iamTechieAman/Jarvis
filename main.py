@@ -1433,6 +1433,9 @@ class JarvisLive:
         async def _run_locked() -> None:
             nonlocal text
             from core.permissions import set_current_speaker, UserRole, get_default_local_role
+            if self._remote_context_quarantined:
+                self.ui.write_log("SEC: Remote command context is quarantined until a clean session reconnects.")
+                return
             # A paired phone may be completing an audio turn. Do not let a
             # text command replace its guest role until the server turn ends.
             for _ in range(300):
@@ -1446,6 +1449,8 @@ class JarvisLive:
             self._command_context_active.set()
             sent_to_session = False
             completed = False
+            remote_quarantine = False
+            old_session = None
             try:
                 if self._wake_enabled and not self._awake:
                     self.wake(reason=f"{origin} command")
