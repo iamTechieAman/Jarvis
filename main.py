@@ -3129,16 +3129,25 @@ class JarvisLive:
     # ── Phone audio relay ────────────────────────────────────────────────────────
 
     async def _relay_phone_audio(self) -> None:
-        """Forward phone mic PCM chunks from dashboard queue into the Gemini Live session."""
+        """Forward paired-phone audio as a temporary guest turn."""
         q = self._dashboard._phone_audio_queue
         while True:
             try:
                 chunk = await asyncio.wait_for(q.get(), timeout=1.0)
             except asyncio.TimeoutError:
-                # No audio for 1 s → phone mic inactive, give PC mic back
+                # The user stopped speaking; keep the guest role until the
+                # server confirms the current turn has completed.
                 self._phone_active = False
                 continue
-            self._phone_active = True   # phone is streaming — silence PC mic
+
+            # Never interleave phone audio with a local or remote text turn.
+            if self._command_context_active.is_set():
+                continue
+
+            self._phone_active = True
+            self._phone_audio_context_active.set()
+            from core.permissions import set_current_speaker, UserRole
+            set_current_speaker(UserRole.TEMPORARY_GUEST)
             with self._speaking_lock:
                 speaking = self._is_speaking
             if not speaking and not self.ui.muted:
@@ -3154,6 +3163,7 @@ class JarvisLive:
     # ── dashboard command relay ─────────────────────────────────────────────
 
     async def _process_dashboard_commands(self) -> None:
+        """Run paired-dashboard text with guest permissions and serialized turns."""
         while True:
             try:
                 text = await asyncio.wait_for(
@@ -3161,28 +3171,15 @@ class JarvisLive:
                 )
                 if not text:
                     continue
-                if self._wake_enabled and not self._awake:
-                    self.wake(reason="remote command")
-                # Wait up to 10s for session to become ready after a wake/command
-                if not self.session:
-                    self._conn_backoff = 1
-                    self.request_reconnect(keep_context=True, reason="remote command")
-                for _ in range(100):
-                    if self.session:
-                        break
-                    await asyncio.sleep(0.1)
-                if self.session:
-                    await self.session.send_client_content(
-                        turns={"role": "user", "parts": [{"text": text}]},
-                        turn_complete=True,
-                    )
-                    self.ui.write_log(f"[Remote]: {text}")
-                else:
-                    print(f"[Dashboard] Retrying/Dropped command (no session): {text}")
+                from core.permissions import UserRole
+                await self._run_command_turn(
+                    str(text), role=UserRole.TEMPORARY_GUEST,
+                    origin="remote", include_specialists=False
+                )
             except asyncio.TimeoutError:
                 pass
-            except Exception as e:
-                print(f"[Dashboard] Command error: {e}")
+            except Exception as exc:
+                print(f"[Dashboard] Command error: {exc}")
                 await asyncio.sleep(0.3)
 
     # ── main loop ───────────────────────────────────────────────────────────
