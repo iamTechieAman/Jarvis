@@ -54,11 +54,15 @@ class TestLocalOperatorPermissions(unittest.TestCase):
                     "browser_control", parameters={"action": action}
                 )
                 self.assertTrue(allowed)
-        for action in ("click", "smart_click", "type", "smart_type", "fill_form", "press", "close_all"):
+        for action in ("click", "smart_click", "type", "smart_type", "fill_form", "press", "close_all", "inspect"):
             with self.subTest(action=action):
                 allowed, _ = permissions.check_permission(
                     "browser_control", parameters={"action": action}
                 )
+                self.assertFalse(allowed)
+        for flags in ({"action": "go_to", "inspect": True}, {"action": "search", "check": True}, {"action": "go_to", "autonomous": True}):
+            with self.subTest(flags=flags):
+                allowed, _ = permissions.check_permission("browser_control", parameters=flags)
                 self.assertFalse(allowed)
 
     def test_unknown_action_fails_closed(self):
