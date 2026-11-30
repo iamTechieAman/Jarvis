@@ -210,7 +210,7 @@ LOCAL_OPERATOR_OWNER_ACTIONS: Set[str] = {
 # user tabs remain OWNER_ONLY.
 LOCAL_OPERATOR_BROWSER_READ_ACTIONS: Set[str] = {
     "go_to", "search", "new_tab", "browse", "scan", "deep_scan",
-    "inspect", "inspect_page", "scroll_and_scan", "get_text", "get_url",
+    "inspect_page", "scroll_and_scan", "get_text", "get_url",
     "scroll", "back", "forward", "reload", "list_browsers",
 }
 
@@ -452,8 +452,13 @@ def check_permission(
     # Owner-only remote/device/identity operations and financial actions stay gated.
     if speaker_auth_state == "LOCAL_OPERATOR":
         if action_name == "browser_control":
-            browser_action = str((parameters or {}).get("action") or "").strip().lower()
-            allowed = browser_action in LOCAL_OPERATOR_BROWSER_READ_ACTIONS
+            browser_params = parameters or {}
+            browser_action = str(browser_params.get("action") or "").strip().lower()
+            agent_flags = any(bool(browser_params.get(k)) for k in ("check", "inspect", "autonomous"))
+            allowed = (
+                browser_action in LOCAL_OPERATOR_BROWSER_READ_ACTIONS
+                and not agent_flags
+            )
         else:
             allowed = (
                 tier_str == SECURITY_AUTHORIZED
