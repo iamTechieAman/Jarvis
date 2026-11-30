@@ -1893,6 +1893,20 @@ class JarvisLive:
         _t_tool = time.monotonic()
         self.ui.set_state("THINKING")
 
+        # Inline built-ins do not pass through ActionRegistry/PluginRegistry,
+        # so enforce the same fail-closed role gate here.
+        if not self._action_registry.has(name) and not self._plugin_registry.has(name):
+            try:
+                from core.permissions import check_permission
+                allowed, reason = check_permission(name, parameters=args)
+            except Exception as perm_err:
+                allowed, reason = False, f"Permission check failed: {perm_err}"
+            if not allowed:
+                message = f"Permission denied for {name}: {reason}"
+                self.ui.write_log(f"SEC: {message}")
+                return types.FunctionResponse(
+                    id=fc.id, name=name, response={"result": message, "denied": True}
+                )
 
         if name == "save_memory":
             category = args.get("category", "notes")
